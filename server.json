@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.anh-chu/pagefork",
+  "description": "Your AI agent edits any website live in Chrome. Saved, toggleable change sets. Local and free.",
+  "repository": {
+    "url": "https://github.com/anh-chu/pagefork",
+    "source": "github",
+    "id": "1480375343"
+  },
+  "version": "0.3.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "pagefork",
+      "version": "0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PAGEFORK_HOST",
+          "description": "Set to 0.0.0.0 to accept Chrome from another computer on your network (default 127.0.0.1)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
