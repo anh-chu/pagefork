@@ -114,10 +114,11 @@ function confirmTwice(button, armedText, act) {
 }
 
 // Must run in the click handler (a user gesture). If Chrome's prompt closes the popup, the background
-// still reloads tabs with saved edits once access is granted.
+// still reloads tabs with saved edits once access is granted. The popup refreshes from onAdded below, so
+// it updates however access is granted, even if the request never resolves here.
 async function allow(origins) {
   try {
-    if (await chrome.permissions.request({ origins })) await refresh();
+    await chrome.permissions.request({ origins });
   } catch (e) {
     $('error').hidden = false;
     $('error').textContent = e.message;
@@ -151,4 +152,6 @@ $('settings').onclick = (ev) => {
   ev.preventDefault();
   chrome.runtime.openOptionsPage();
 };
+chrome.permissions.onAdded.addListener(refresh);
+chrome.permissions.onRemoved.addListener(refresh);
 await refresh();
