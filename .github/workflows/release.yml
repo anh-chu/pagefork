@@ -20,14 +20,23 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+
+      - name: Check the tag matches package.json and the extension manifest
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          ext=$(node -p "require('./extension/manifest.json').version")
+          if [ "v$pkg" != "$TAG" ] || [ "v$ext" != "$TAG" ]; then
+            echo "::error::tag $TAG, package.json $pkg, manifest $ext: bump both to match the tag"
+            exit 1
+          fi
 
       - run: npm ci
       - run: npm test
