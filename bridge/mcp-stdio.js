@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, openSync } from 'node:fs';
+import { mkdirSync, openSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { INSTRUCTIONS, TOOLS } from './tools.js';
 import { ensureToken, settings } from './config.js';
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const s = settings();
 const token = ensureToken(s); // first run: create it, so the bridge this shim starts and `pagefork setup` agree
 const { rpcPort, timeoutMs } = s;
@@ -61,7 +62,7 @@ async function forward(tool, args) {
   }
 }
 
-const server = new McpServer({ name: 'pagefork', version: '0.3.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'pagefork', version }, { instructions: INSTRUCTIONS });
 for (const t of TOOLS) {
   server.registerTool(t.name, { description: t.description, inputSchema: t.shape }, async (args) => {
     const r = await forward(t.name, args);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pagefork — AI live edits for any website",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minimum_chrome_version": "120",
   "description": "Let your AI coding agent edit any website live in Chrome. Save edits as change sets you toggle and share. Local, free, open source.",
   "permissions": [
