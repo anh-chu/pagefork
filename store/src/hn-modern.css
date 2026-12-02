@@ -1,0 +1,15 @@
+body { background: #0d1117 !important; }
+#hnmain { width: 100% !important; max-width: 920px; margin: 0 auto; background: transparent !important; }
+#hnmain > tbody > tr:first-child > td { background: linear-gradient(90deg,#ff2d75,#8b5cf6) !important; padding: 10px 14px !important; border-radius: 0 0 14px 14px; }
+.pagetop, .pagetop a { color: #fff !important; font-size: 14px !important; }
+.athing.submission { background: #161b22; }
+.athing.submission td { padding-top: 12px !important; }
+.athing.submission > td:first-child { border-radius: 12px 0 0 0; }
+.titleline > a { color: #e6edf3 !important; font: 600 16px/1.35 system-ui, sans-serif !important; }
+.titleline .sitebit, .titleline .sitestr { color: #8d96a0 !important; }
+.subtext, .subtext a, .subline { color: #8d96a0 !important; font: 12px system-ui, sans-serif !important; }
+.rank { color: #ff2d75 !important; font: 700 15px system-ui !important; }
+.athing.submission + tr td { background: #161b22; padding-bottom: 12px !important; }
+.spacer { height: 10px !important; }
+.votearrow { filter: invert(1) hue-rotate(180deg); }
+#hnmain td > table { width: 100% !important; }

@@ -1,0 +1,148 @@
+<!doctype html><meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Inter, system-ui, sans-serif; color: #e6edf3; -webkit-font-smoothing: antialiased; }
+  .scene { position: relative; width: 1280px; height: 800px; overflow: hidden; background: #0b0e14;
+    background-image: radial-gradient(900px 500px at 85% 0%, rgba(139,92,246,.28), transparent 60%), radial-gradient(700px 500px at 0% 100%, rgba(255,45,117,.22), transparent 60%); }
+  .scene.hidden { display: none; }
+  h1 { font-weight: 800; font-size: 54px; line-height: 1.04; letter-spacing: -1.5px; margin: 0 0 18px; }
+  h1 em { font-style: normal; background: linear-gradient(90deg,#ff2d75,#a78bfa); -webkit-background-clip: text; color: transparent; }
+  p.lead { font-size: 21px; line-height: 1.45; color: #b6c0cc; margin: 0 0 22px; }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 22px; margin-bottom: 34px; }
+  .brand img { width: 44px; height: 44px; margin: -6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { padding: 7px 12px; border-radius: 999px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.1); font-size: 15px; color: #d6dde6; }
+  .prompt { font: 500 17px/1.45 "JetBrains Mono", ui-monospace, monospace; background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 16px 18px; color: #e6edf3; margin: 0 0 22px; }
+  .prompt b { color: #ff6b9a; }
+  .win { position: absolute; border-radius: 12px; overflow: hidden; background: #0d1117; box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08); }
+  .bar { height: 40px; background: #202124; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+  .dots i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; background: #5f6368; }
+  .dots i:nth-child(1) { background: #ff5f57; } .dots i:nth-child(2) { background: #febc2e; } .dots i:nth-child(3) { background: #28c840; }
+  .url { flex: 1; height: 26px; border-radius: 13px; background: #35363a; color: #bdc1c6; font-size: 13px; display: flex; align-items: center; padding: 0 14px; }
+  .ext { position: relative; width: 26px; height: 26px; }
+  .ext img { width: 26px; height: 26px; }
+  .badge { position: absolute; right: -8px; bottom: -6px; background: #ff2d75; color: #fff; font: 700 10px/1 Inter; padding: 3px 4px; border-radius: 4px; }
+  .win > img.page { display: block; width: 100%; }
+  .popup { position: absolute; border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.1); background: #fff; }
+  .popup img { display: block; width: 100%; }
+  .label { position: absolute; font-weight: 700; font-size: 15px; letter-spacing: .5px; text-transform: uppercase; color: #9aa4b2; }
+  ul.ticks { list-style: none; padding: 0; margin: 0; font-size: 20px; line-height: 1.5; color: #d6dde6; }
+  ul.ticks li { padding-left: 34px; position: relative; margin: 0 0 12px; }
+  ul.ticks li::before { content: ""; position: absolute; left: 0; top: 7px; width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg,#ff2d75,#8b5cf6); }
+  ul.ticks li::after { content: ""; position: absolute; left: 6px; top: 11px; width: 8px; height: 5px; border-left: 2.5px solid #fff; border-bottom: 2.5px solid #fff; transform: rotate(-45deg); }
+  .node { position: absolute; width: 300px; padding: 24px; border-radius: 18px; background: #161b22; border: 1px solid #30363d; text-align: center; }
+  .node .t { font-weight: 700; font-size: 22px; margin: 12px 0 6px; }
+  .node .s { color: #9aa4b2; font-size: 16px; line-height: 1.4; }
+  .node .ic { font-size: 40px; }
+  .arrow { position: absolute; height: 4px; background: linear-gradient(90deg,#ff2d75,#8b5cf6); border-radius: 2px; }
+  .arrow::before, .arrow::after { content: ""; position: absolute; top: -6px; border: 8px solid transparent; }
+  .arrow::after { right: -10px; border-left-color: #8b5cf6; } .arrow::before { left: -10px; border-right-color: #ff2d75; }
+  .nocloud { position: absolute; font-weight: 600; font-size: 15px; color: #9aa4b2; }
+  .tile { width: 440px; height: 280px; } .marquee { width: 1400px; height: 560px; } .logo { width: 400px; height: 400px; background: transparent !important; background-image: none !important; }
+</style>
+
+<!-- 1: hero -->
+<div class="scene" id="s1">
+  <div style="position:absolute;left:64px;top:64px;width:440px">
+    <div class="brand"><img src="icon.svg">Pagefork</div>
+    <h1>Your AI agent edits <em>any website.</em> Live.</h1>
+    <p class="lead">Ask your coding agent to restyle, rewrite or add features to the page you're on, right in your own Chrome.</p>
+    <div class="prompt"><b>›</b> Make Hacker News dark with cards, and add a slider to hide stories under 100 points</div>
+    <div class="chips"><span class="chip">Claude Code</span><span class="chip">Cursor</span><span class="chip">Codex</span><span class="chip">any MCP agent</span></div>
+  </div>
+  <div class="win" style="left:548px;top:70px;width:690px">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="url">news.ycombinator.com</span><span class="ext"><img src="icon.svg"><span class="badge">✎4</span></span></div>
+    <img class="page" src="hn-both.png">
+  </div>
+  <div class="popup" style="left:968px;top:330px;width:280px"><img src="popup-hn-light.png"></div>
+</div>
+
+<!-- 2: before / after -->
+<div class="scene hidden" id="s2">
+  <div style="position:absolute;left:64px;top:56px;width:1150px">
+    <h1>Changes that <em>stick</em>, on every reload.</h1>
+    <p class="lead">Save an edit and Pagefork reapplies it each time the page loads, even with your agent closed.</p>
+  </div>
+  <span class="label" style="left:64px;top:262px">Before</span>
+  <div class="win" style="left:64px;top:292px;width:560px">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="url">news.ycombinator.com</span></div>
+    <img class="page" src="hn-before.png">
+  </div>
+  <span class="label" style="left:656px;top:262px;color:#ff6b9a">After</span>
+  <div class="win" style="left:656px;top:292px;width:560px">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="url">news.ycombinator.com</span><span class="ext"><img src="icon.svg"><span class="badge">✎4</span></span></div>
+    <img class="page" src="hn-both.png">
+  </div>
+</div>
+
+<!-- 3: change sets -->
+<div class="scene hidden" id="s3">
+  <div style="position:absolute;left:64px;top:96px;width:560px">
+    <h1>Change sets you switch <em>on and off.</em></h1>
+    <p class="lead">Every edit lands in a named set. Keep a few ideas side by side and flip between them from the toolbar.</p>
+    <ul class="ticks">
+      <li>Several sets on at once</li>
+      <li>Each set has an overview written by your agent</li>
+      <li>The badge shows how many changes are on the page</li>
+      <li>Delete a set any time</li>
+    </ul>
+  </div>
+  <div class="popup" style="left:740px;top:70px;width:420px"><img src="popup-hn-dark.png"></div>
+</div>
+
+<!-- 4: share -->
+<div class="scene hidden" id="s4">
+  <div style="position:absolute;left:64px;top:96px;width:520px">
+    <h1>Share a set as <em>a file.</em></h1>
+    <p class="lead">Export the changes you made and send them to a teammate. They import the file and see the same page.</p>
+    <ul class="ticks">
+      <li>Preview the pages a file touches before importing</li>
+      <li>See how many JavaScript edits it would run</li>
+      <li>Never overwrites your own sets</li>
+    </ul>
+  </div>
+  <div class="popup" style="left:660px;top:70px;width:560px;max-height:620px"><img src="options-hn.png" style="margin-top:-236px"></div>
+</div>
+
+<!-- 5: local and free -->
+<div class="scene hidden" id="s5">
+  <div style="position:absolute;left:64px;top:70px;width:1150px;text-align:center">
+    <h1>Free. Local. <em>No account.</em></h1>
+    <p class="lead">Pagefork talks only to a small bridge you run yourself. Nothing leaves your machine or your network.</p>
+  </div>
+  <div class="node" style="left:64px;top:290px"><div class="ic">🌐</div><div class="t">Your Chrome</div><div class="s">Pagefork extension applies edits and keeps your saved sets</div></div>
+  <svg class="dbl" viewBox="0 0 112 20" width="112" height="20" style="position:absolute;left:376px;top:380px"><defs><linearGradient id="ag1" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="112" y2="0"><stop offset="0" stop-color="#ff2d75"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><path d="M12 10 H100" stroke="url(#ag1)" stroke-width="4"/><path d="M2 10 L14 2 V18 Z" fill="#ff2d75"/><path d="M110 10 L98 2 V18 Z" fill="#8b5cf6"/></svg>
+  <div class="node" style="left:490px;top:290px"><div class="ic">🔌</div><div class="t">Pagefork bridge</div><div class="s">Runs on your computer or your home network</div></div>
+  <svg class="dbl" viewBox="0 0 112 20" width="112" height="20" style="position:absolute;left:802px;top:380px"><defs><linearGradient id="ag2" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="112" y2="0"><stop offset="0" stop-color="#ff2d75"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><path d="M12 10 H100" stroke="url(#ag2)" stroke-width="4"/><path d="M2 10 L14 2 V18 Z" fill="#ff2d75"/><path d="M110 10 L98 2 V18 Z" fill="#8b5cf6"/></svg>
+  <div class="node" style="left:916px;top:290px"><div class="ic">🤖</div><div class="t">Your AI agent</div><div class="s">Claude Code, Cursor, Codex or any MCP client</div></div>
+  <div style="position:absolute;left:0;right:0;top:560px;display:flex;justify-content:center;gap:12px">
+    <span class="chip">No cloud</span><span class="chip">No analytics</span><span class="chip">No sign-up</span><span class="chip">Open source</span><span class="chip">Free forever</span>
+  </div>
+</div>
+
+<!-- small promo tile 440x280 -->
+<div class="scene tile hidden" id="tile">
+  <div style="position:absolute;left:32px;top:34px;display:flex;align-items:center;gap:12px;font-weight:800;font-size:30px"><img src="icon.svg" style="width:64px;height:64px;margin:-8px">Pagefork</div>
+  <div style="position:absolute;left:32px;top:118px;width:380px;font-weight:800;font-size:30px;line-height:1.1;letter-spacing:-.5px">Your AI agent edits <em style="font-style:normal;background:linear-gradient(90deg,#ff2d75,#a78bfa);-webkit-background-clip:text;color:transparent">any website</em>, live.</div>
+  <div style="position:absolute;left:32px;top:212px" class="chips"><span class="chip">Free</span><span class="chip">Local</span><span class="chip">No account</span></div>
+</div>
+
+<!-- marquee 1400x560 -->
+<div class="scene marquee hidden" id="marquee">
+  <div style="position:absolute;left:72px;top:90px;width:520px">
+    <div class="brand"><img src="icon.svg">Pagefork</div>
+    <h1 style="font-size:58px">Your AI agent edits <em>any website.</em> Live.</h1>
+    <div class="chips" style="margin-top:22px"><span class="chip">Free</span><span class="chip">Local</span><span class="chip">No account</span><span class="chip">Open source</span></div>
+  </div>
+  <div class="win" style="left:660px;top:56px;width:680px">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="url">news.ycombinator.com</span><span class="ext"><img src="icon.svg"><span class="badge">✎4</span></span></div>
+    <img class="page" src="hn-both.png">
+  </div>
+</div>
+
+<!-- logo 400x400 for directories -->
+<div class="scene logo hidden" id="logo"><img src="icon.svg" style="position:absolute;left:-67px;top:-67px;width:534px;height:534px"></div>
+<script>
+  const id = location.hash.slice(1) || 's1';
+  document.querySelectorAll('.scene').forEach((s) => s.classList.toggle('hidden', s.id !== id));
+</script>

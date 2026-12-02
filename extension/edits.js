@@ -1,0 +1,134 @@
+import { urlMatches, patternCovers } from './lib/match.js';
+import { makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
+
+export const DEFAULT_SET = 'default';
+export const KINDS = ['css', 'html', 'js'];
+
+// `storage` is chrome.storage.local-like: get(key) -> Promise<{[key]: value}>, set(obj) -> Promise.
+// Edits belong to a named set (edits saved before sets existed count as DEFAULT_SET).
+// sets: {[name]: {enabled?, overview?, paused?}}; a set with no entry is enabled. Sets switch on and off
+// independently; `paused` marks the ones "all off" turned off, so "all on" brings back the same ones.
+export function createEditStore(storage) {
+  let chain = Promise.resolve();
+  const serial = (fn) => {
+    const run = chain.then(fn);
+    chain = run.catch(() => {});
+    return run;
+  };
+  const load = async () => {
+    const { edits = [], seq = 0, sets = {} } = await storage.get(['edits', 'seq', 'sets']);
+    return {
+      edits: edits.map((e) => (e.set ? e : { ...e, set: DEFAULT_SET })),
+      seq: Math.max(seq, ...edits.map((e) => e.seq)),
+      sets,
+    };
+  };
+  const enabled = (sets, name) => sets[name]?.enabled !== false;
+  const forUrl = (edits, url, kinds = KINDS) =>
+    edits.filter((e) => kinds.includes(e.kind) && urlMatches(e.pattern, url)).sort((a, b) => a.seq - b.seq);
+
+  return {
+    list: () => load().then((s) => s.edits),
+    sets: () => load().then((s) => s.sets),
+    add: ({ pattern, kind, payload, set = DEFAULT_SET, note }) =>
+      serial(async () => {
+        const { edits, seq } = await load();
+        const edit = { id: `e${seq + 1}`, seq: seq + 1, pattern, kind, payload, set, ...(note && { note }), createdAt: new Date().toISOString() };
+        await storage.set({ edits: [...edits, edit], seq: edit.seq });
+        return edit;
+      }),
+    remove: (id) =>
+      serial(async () => {
+        const { edits } = await load();
+        const gone = edits.find((e) => e.id === id);
+        if (gone) await storage.set({ edits: edits.filter((e) => e.id !== id) });
+        return gone ?? null;
+      }),
+    clear: (pattern) =>
+      serial(async () => {
+        const { edits } = await load();
+        const gone = edits.filter((e) => patternCovers(pattern, e.pattern));
+        if (gone.length) await storage.set({ edits: edits.filter((e) => !gone.includes(e)) });
+        return gone;
+      }),
+    // Edits that apply to a page: matching URL, kind, and an enabled set.
+    matching: async (url, kinds) => {
+      const { edits, sets } = await load();
+      return forUrl(edits, url, kinds).filter((e) => enabled(sets, e.set));
+    },
+    // Every set with edits for this URL, enabled or not, in order of first edit.
+    page: async (url) => {
+      const { edits, sets } = await load();
+      const names = [...new Set(forUrl(edits, url).map((e) => e.set))];
+      return names.map((name) => ({ name, ...sets[name], enabled: enabled(sets, name), edits: forUrl(edits, url).filter((e) => e.set === name) }));
+    },
+    // Every set that has edits, anywhere, with its edit count and on/off.
+    allSets: async () => {
+      const { edits, sets } = await load();
+      const names = [...new Set(edits.sort((a, b) => a.seq - b.seq).map((e) => e.set))];
+      return names.map((name) => ({ name, overview: sets[name]?.overview, enabled: enabled(sets, name), count: edits.filter((e) => e.set === name).length }));
+    },
+    exportSets: async (names) => {
+      const { edits, sets } = await load();
+      const missing = names.filter((n) => !edits.some((e) => e.set === n));
+      if (missing.length) throw new Error(`No set named ${missing.map((n) => `"${n}"`).join(', ')}`);
+      return makeBundle(names.map((name) => ({ name, overview: sets[name]?.overview })), edits);
+    },
+    previewImport: async (text) => {
+      const { edits } = await load();
+      return previewBundle(parseBundle(text), new Set(edits.map((e) => e.set)));
+    },
+    // Adds the file's sets as new sets, switched on; a name already in use gets a suffix. Never touches existing edits.
+    importSets: (text) =>
+      serial(async () => {
+        const bundle = parseBundle(text);
+        const { edits, seq, sets } = await load();
+        const plan = previewBundle(bundle, new Set(edits.map((e) => e.set)));
+        let n = seq;
+        const added = [];
+        const nextSets = { ...sets };
+        bundle.sets.forEach((s, i) => {
+          const name = plan[i].name;
+          nextSets[name] = { enabled: true, ...(s.overview && { overview: s.overview }) };
+          for (const e of s.edits) {
+            n += 1;
+            added.push({ id: `e${n}`, seq: n, pattern: e.pattern, kind: e.kind, payload: e.payload, set: name, ...(e.note && { note: e.note }), createdAt: new Date().toISOString() });
+          }
+        });
+        await storage.set({ edits: [...edits, ...added], seq: n, sets: nextSets });
+        return plan.map(({ from, name, kinds, sites }) => ({ from, name, kinds, sites }));
+      }),
+    // Deletes a set and all its edits; returns the removed edits and whether the set was on.
+    deleteSet: (name) =>
+      serial(async () => {
+        const { edits, sets } = await load();
+        const gone = edits.filter((e) => e.set === name);
+        if (!gone.length) throw new Error(`No set named "${name}"`);
+        const { [name]: info, ...rest } = sets;
+        await storage.set({ edits: edits.filter((e) => e.set !== name), sets: rest });
+        return { gone, wasOn: info?.enabled !== false };
+      }),
+    describe: (name, overview) =>
+      serial(async () => {
+        const { sets } = await load();
+        await storage.set({ sets: { ...sets, [name]: { ...sets[name], overview } } });
+      }),
+    // Switch sets for this URL. `name` switches one set; name null switches all of them: off pauses the ones
+    // that are on, on brings back the paused ones (or every set, if none is paused).
+    toggle: (url, name, on) =>
+      serial(async () => {
+        const { edits, sets } = await load();
+        const names = [...new Set(forUrl(edits, url).map((e) => e.set))];
+        if (name !== null && !names.includes(name)) throw new Error(`No edits in set "${name}" apply to ${url}`);
+        const next = { ...sets };
+        const put = (n, patch) => (next[n] = { ...sets[n], ...patch });
+        if (name !== null) put(name, { enabled: on, paused: false });
+        else if (!on) names.filter((n) => enabled(sets, n)).forEach((n) => put(n, { enabled: false, paused: true }));
+        else {
+          const paused = names.filter((n) => sets[n]?.paused);
+          (paused.length ? paused : names).forEach((n) => put(n, { enabled: true, paused: false }));
+        }
+        await storage.set({ sets: next });
+      }),
+  };
+}

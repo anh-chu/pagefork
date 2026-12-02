@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pagefork settings</title>
+<style>
+  :root { color-scheme: light dark; --muted: #656d76; --line: #d0d7de; --on: #ff2d75; }
+  @media (prefers-color-scheme: dark) { :root { --muted: #8d96a0; --line: #30363d; } }
+  body { font: 14px system-ui, sans-serif; max-width: 560px; margin: 32px auto; padding: 0 16px; }
+  h2 { font-size: 16px; margin: 36px 0 8px; }
+  label.field { display: block; margin: 16px 0 4px; font-weight: 600; }
+  input[type=text], input[type=password], #url, #token { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; }
+  button { padding: 6px 16px; font: inherit; cursor: pointer; }
+  .status { margin-left: 12px; color: var(--muted); }
+  .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; }
+  td, th { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; }
+  .warn { font-weight: 600; }
+  #importError { color: #cf222e; }
+  button.danger { color: #cf222e; font-weight: 600; }
+  .sites { color: var(--muted); font-size: 12px; word-break: break-all; }
+</style>
+<h2>Connection</h2>
+<label class="field" for="url">Bridge URL</label>
+<input id="url" placeholder="ws://localhost:8787/ext" autocomplete="off">
+<label class="field" for="token">Token</label>
+<input id="token" type="password" autocomplete="off">
+<p><button id="save">Save</button><span id="status" class="status"></span></p>
+
+<h2 id="site-access">Site access</h2>
+<p id="accessStatus" class="muted"></p>
+<p><button id="allowAll">Allow on all sites</button> <button id="removeAccess" hidden>Remove access</button></p>
+
+<h2>Change sets</h2>
+<div id="setsEmpty" class="muted" hidden>No saved sets yet.</div>
+<table id="setsTable" hidden><thead><tr><th></th><th>Set</th><th>Edits</th><th>State</th></tr></thead><tbody id="sets"></tbody></table>
+<p><button id="export" hidden>Export selected</button> <button id="delete" hidden>Delete selected</button><span id="setsStatus" class="status"></span></p>
+
+<h2 id="import">Import</h2>
+<input id="file" type="file" accept=".json,application/json">
+<div id="importError" hidden></div>
+<div id="preview" hidden>
+  <table><thead><tr><th>Set</th><th>Edits</th><th>Pages</th></tr></thead><tbody id="previewRows"></tbody></table>
+  <p id="jsWarn" class="warn" hidden></p>
+  <p><button id="doImport">Import</button><span id="importStatus" class="status"></span></p>
+</div>
+<script type="module" src="options.js"></script>

@@ -1,0 +1,55 @@
+{
+  "name": "pagefork",
+  "version": "0.3.0",
+  "description": "Let your AI coding agent edit any website live in Chrome. Change sets you toggle and share. Local, free, open source.",
+  "type": "module",
+  "bin": {
+    "pagefork": "bin/pagefork.js"
+  },
+  "files": [
+    "bin",
+    "bridge",
+    "extension",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "chrome-extension",
+    "claude-code",
+    "cursor",
+    "codex",
+    "ai-agent",
+    "live-edit",
+    "prototyping",
+    "browser"
+  ],
+  "license": "MIT",
+  "author": "Anh Chu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anh-chu/pagefork.git"
+  },
+  "homepage": "https://github.com/anh-chu/pagefork#readme",
+  "bugs": {
+    "url": "https://github.com/anh-chu/pagefork/issues"
+  },
+  "mcpName": "io.github.anh-chu/pagefork",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "daemon": "node bin/pagefork.js start",
+    "e2e": "node test/e2e/e2e.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

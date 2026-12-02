@@ -1,0 +1,184 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { startDaemon, fakeExtension, freePort, TOKEN, until, sleep } from './helpers/fake-extension.js';
+
+const SHIM = new URL('../bridge/mcp-stdio.js', import.meta.url).pathname;
+const tabs = [{ id: 5, url: 'https://a.com/p', title: 'A' }];
+const handler = (cmd) => {
+  if (cmd === 'list_tabs') return tabs;
+  if (cmd === 'run_js') return { value: { a: 1 } };
+  if (cmd === 'screenshot') return Buffer.from('jpeg-bytes').toString('base64');
+  throw new Error('Error: boom');
+};
+
+async function shim(env) {
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leb-'));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SHIM],
+    env: { PATH: process.env.PATH, LEB_TOKEN: TOKEN, LEB_HOST: '127.0.0.1', LEB_LOG_DIR: logDir, ...env },
+  });
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(transport);
+  return client;
+}
+
+const text = (r) => r.content[0].text;
+
+test('lists exactly the R2 tools plus screenshot and sets; the server tells the model to describe sets; mutating tools take persist:boolean', async () => {
+  const d = await startDaemon();
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    const { tools } = await client.listTools();
+    assert.match(client.getInstructions(), /describe_set/);
+    assert.match(client.getInstructions(), /data-pagefork-sets/);
+    assert.deepEqual(
+      tools.map((t) => t.name).sort(),
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_html', 'use_set'],
+    );
+    for (const name of ['set_html', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab']) {
+      const t = tools.find((x) => x.name === name);
+      assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);
+    }
+  } finally {
+    await client.close();
+    await d.daemon.stop();
+  }
+});
+
+test('run_js round-trips; page error is isError with the message', async () => {
+  const d = await startDaemon();
+  const ext = fakeExtension({ port: d.port, handler });
+  await ext.ready;
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    const ok = await client.callTool({ name: 'run_js', arguments: { tab: 5, code: '({a:1})' } });
+    assert.deepEqual(JSON.parse(text(ok)), { a: 1 });
+    assert.ok(!ok.isError);
+    const bad = await client.callTool({ name: 'get_html', arguments: { tab: 5 } });
+    assert.equal(bad.isError, true);
+    assert.equal(text(bad), 'Error: boom');
+    const shot = await client.callTool({ name: 'screenshot', arguments: { tab: 5 } });
+    assert.ok(!shot.isError);
+    assert.match(text(shot), /^https:\/\/a\.com\/p\nSaved .*tab5-\d+\.jpg$/);
+    assert.deepEqual(shot.content[1], { type: 'image', data: Buffer.from('jpeg-bytes').toString('base64'), mimeType: 'image/jpeg' });
+    assert.equal(fs.readFileSync(text(shot).split('Saved ')[1], 'utf8'), 'jpeg-bytes');
+    const none = await client.callTool({ name: 'list_tabs', arguments: {} });
+    assert.equal(JSON.parse(text(none))[0].id, 5);
+  } finally {
+    ext.stop();
+    await client.close();
+    await d.daemon.stop();
+  }
+});
+
+async function health(rpcPort) {
+  try {
+    return (await (await fetch(`http://127.0.0.1:${rpcPort}/health`, { signal: AbortSignal.timeout(300) })).json()).pid;
+  } catch {
+    return null;
+  }
+}
+
+test('shim auto-spawns the daemon, recovers after it is killed, and races are harmless', async () => {
+  const rpcPort = await freePort();
+  const port = await freePort();
+  const env = { LEB_RPC_PORT: String(rpcPort), LEB_PORT: String(port) };
+  const ext = fakeExtension({ port, handler, reconnect: true });
+  const killed = new Set();
+  const killDaemon = async () => {
+    const pid = await health(rpcPort);
+    if (pid) {
+      killed.add(pid);
+      process.kill(pid);
+      assert.ok(await until(async () => (await health(rpcPort)) === null), 'daemon exits');
+    }
+  };
+  // two shims at once, daemon not running: both succeed
+  const [a, b] = await Promise.all([shim(env), shim(env)]);
+  try {
+    assert.equal(await health(rpcPort), null);
+    const t0 = Date.now();
+    const [ra, rb] = await Promise.all([a.callTool({ name: 'list_tabs', arguments: {} }), b.callTool({ name: 'list_tabs', arguments: {} })]);
+    // first call may land before the fake extension (re)connects: retry until it does
+    assert.ok(Date.now() - t0 < 3500);
+    for (const r of [ra, rb]) assert.ok(r.isError ? /not connected/.test(text(r)) : JSON.parse(text(r))[0].id === 5);
+    assert.ok(await until(async () => !(await a.callTool({ name: 'list_tabs', arguments: {} })).isError, 3000), 'extension attached');
+
+    // bridge restart mid-session: kill, next call re-spawns
+    await killDaemon();
+    const t1 = Date.now();
+    let r = await a.callTool({ name: 'list_tabs', arguments: {} });
+    assert.ok(Date.now() - t1 < 3500, 'respawn within 3s');
+    assert.notEqual(await health(rpcPort), null, 'daemon respawned');
+    if (r.isError) assert.match(text(r), /not connected/); // extension reconnects within ~50ms
+    assert.ok(await until(async () => !(await a.callTool({ name: 'list_tabs', arguments: {} })).isError, 3000), 'extension reattached');
+  } finally {
+    ext.stop();
+    await a.close();
+    await b.close();
+    await killDaemon();
+  }
+});
+
+test('a bridge that cannot start (its port is taken) gives a clear error pointing at the log', async () => {
+  const rpcPort = await freePort();
+  const blocker = net.createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => blocker.once('listening', r));
+  const client = await shim({ LEB_RPC_PORT: String(rpcPort), LEB_PORT: String(blocker.address().port) });
+  try {
+    const r = await client.callTool({ name: 'list_tabs', arguments: {} });
+    assert.equal(r.isError, true);
+    assert.match(text(r), new RegExp(`Pagefork bridge not reachable on 127.0.0.1:${rpcPort} \\(see .*bridge\\.log\\)`));
+  } finally {
+    await client.close();
+    blocker.close();
+  }
+});
+
+test('the shim creates a token file on first run when none is configured', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-'));
+  const transport = new StdioClientTransport({ command: process.execPath, args: [SHIM], env: { PATH: process.env.PATH, PAGEFORK_DIR: dir, PAGEFORK_RPC_PORT: String(await freePort()), PAGEFORK_PORT: String(await freePort()) } });
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(transport);
+  try {
+    const token = fs.readFileSync(path.join(dir, 'token'), 'utf8').trim();
+    assert.match(token, /^[0-9a-f]{48}$/);
+    assert.equal(fs.statSync(path.join(dir, 'token')).mode & 0o777, 0o600);
+  } finally {
+    await client.close(); // no tool was called, so no bridge was started
+  }
+});
+
+test('a targeted call whose tab lookup and command each fit the timeout is not cut off by the shim', async () => {
+  const T = 6000;
+  const d = await startDaemon({ timeoutMs: T });
+  const ext = fakeExtension({
+    port: d.port,
+    handler: async (cmd) => {
+      if (cmd === 'list_tabs') {
+        await sleep(5600);
+        return tabs;
+      }
+      await sleep(5800);
+      return '<html></html>';
+    },
+  });
+  await ext.ready;
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort), LEB_TIMEOUT_MS: String(T) });
+  try {
+    const r = await client.callTool({ name: 'get_html', arguments: { tab: 5 } }, undefined, { timeout: 30000 });
+    assert.ok(!r.isError, text(r));
+    assert.equal(text(r), '<html></html>');
+  } finally {
+    ext.stop();
+    await client.close();
+    await d.daemon.stop();
+  }
+});

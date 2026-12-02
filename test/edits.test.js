@@ -1,0 +1,540 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createEditStore } from '../extension/edits.js';
+import { createCommands } from '../extension/commands.js';
+
+function memStorage(seed = {}) {
+  const data = structuredClone(seed);
+  return {
+    data,
+    get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in data).map((k) => [k, structuredClone(data[k])])),
+    set: async (o) => void Object.assign(data, structuredClone(o)),
+  };
+}
+const A = 'https://a.com/*';
+const add = (s, kind = 'css', pattern = A) => s.add({ pattern, kind, payload: { css: 'x' } });
+
+test('ids are e1,e2,e3 in creation order; seq is never reused', async () => {
+  const s = createEditStore(memStorage());
+  assert.deepEqual([(await add(s)).id, (await add(s)).id, (await add(s)).id], ['e1', 'e2', 'e3']);
+  await s.remove('e2');
+  assert.equal((await add(s)).id, 'e4');
+});
+
+test('concurrent adds get distinct ids', async () => {
+  const s = createEditStore(memStorage());
+  const ids = (await Promise.all([add(s), add(s), add(s), add(s)])).map((e) => e.id);
+  assert.deepEqual(ids, ['e1', 'e2', 'e3', 'e4']);
+});
+
+test('pre-seeded e7,e9 with seq=9: next is e10, reapply order e7 then e9', async () => {
+  const seed = {
+    seq: 9,
+    edits: [
+      { id: 'e9', seq: 9, pattern: A, kind: 'js', payload: { code: 'b' } },
+      { id: 'e7', seq: 7, pattern: A, kind: 'css', payload: { css: 'a' } },
+    ],
+  };
+  const s = createEditStore(memStorage(seed));
+  assert.equal((await add(s)).id, 'e10');
+  assert.deepEqual((await s.matching('https://a.com/x', ['css', 'js'])).map((e) => e.id), ['e7', 'e9', 'e10']);
+});
+
+test('seq recovers from the edits when the counter is missing', async () => {
+  const s = createEditStore(memStorage({ edits: [{ id: 'e5', seq: 5, pattern: A, kind: 'css', payload: {} }] }));
+  assert.equal((await add(s)).id, 'e6');
+});
+
+test("clear('*') empties; clear(glob) removes only matching patterns", async () => {
+  const s = createEditStore(memStorage());
+  await add(s, 'css', 'https://a.com/x');
+  await add(s, 'css', 'https://b.com/x');
+  assert.deepEqual((await s.clear('https://a.com/*')).map((e) => e.id), ['e1']);
+  assert.deepEqual((await s.list()).map((e) => e.id), ['e2']);
+  await s.clear('*');
+  assert.deepEqual(await s.list(), []);
+});
+
+test('matching ignores non-matching URLs and filters by kind', async () => {
+  const s = createEditStore(memStorage());
+  await add(s, 'css', 'https://a.com/p');
+  await add(s, 'js', 'https://a.com/p');
+  assert.equal((await s.matching('https://a.com/p?x=1', ['css'])).length, 1);
+  assert.equal((await s.matching('https://a.com/other', ['css', 'js'])).length, 0);
+});
+
+// ---- commands with chrome.* faked at the boundary
+const quietMarks = { touch: async () => {}, refresh: async () => {}, live: async () => 0 };
+const quietPage = { stamp: async () => {} };
+const allowAll = { has: async () => true };
+
+function rig(seedEdits = []) {
+  const store = createEditStore(memStorage());
+  const log = [];
+  const cdp = [];
+  const send = async (method, params) => {
+    cdp.push([method, params]);
+    if (method === 'Runtime.evaluate') {
+      if (params.expression === 'bad') return { exceptionDetails: { text: 'x', exception: { description: 'Error: bad' } } };
+      return { result: { type: 'number', value: 1 } };
+    }
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelectorAll') return { nodeIds: [2] };
+    return {};
+  };
+  const openTabs = [{ id: 1, url: 'https://a.com/p' }, { id: 2, url: 'https://b.com/' }];
+  let live = 0;
+  const stamps = [];
+  const blocked = [];
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    access: allowAll,
+    tabs: { list: async () => openTabs, url: async (id) => openTabs.find((t) => t.id === id)?.url ?? '', reload: async (id) => log.push(['reload', id]), wake: async (id) => log.push(['wake', id]), matching: async (p) => openTabs.filter((t) => t.url.startsWith(p.replace('*', ''))) },
+    css: { insert: async (id, css) => log.push(['insert', id, css]), remove: async (id, css) => log.push(['remove', id, css]) },
+    sessions: { send: async () => (log.push(['attach']), send) },
+    marks: { ...quietMarks, touch: async (id) => void log.push(['touch', id]), live: async () => live },
+    page: { stamp: async (id, names) => void stamps.push([id, names]) },
+    access: { has: async (url) => !blocked.some((b) => url.startsWith(b)) },
+    warn: (...a) => log.push(['warn', ...a]),
+  });
+  return { store, c, log, cdp, stamps, setLive: (n) => (live = n), block: (prefix) => blocked.push(prefix) };
+}
+
+test('run_js, get_html and set_html wake a discarded tab before attaching', async () => {
+  for (const [cmd, args] of [['run_js', { code: '1' }], ['get_html', {}], ['set_html', { selector: 'p', html: '<p></p>' }]]) {
+    const { c, log } = rig();
+    await c.commands[cmd]({ tabId: 2, ...args });
+    assert.deepEqual(log.slice(0, 2), [['wake', 2], ['attach']], cmd);
+  }
+});
+
+test('persist=true applies now and stores; result carries the edit id', async () => {
+  const { c, log, store } = rig();
+  const r = await c.commands.add_css({ tabId: 1, css: 'a{}', persist: true, pattern: 'https://a.com/p' });
+  assert.deepEqual(r, { editId: 'e1', pattern: 'https://a.com/p', set: 'default' });
+  assert.deepEqual(log.slice(0, 2), [['wake', 1], ['insert', 1, 'a{}']]);
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(await c.commands.add_css({ tabId: 1, css: 'b{}', persist: false }), {});
+  assert.equal((await store.list()).length, 1);
+});
+
+test('failed run_js is not persisted', async () => {
+  const { c, store } = rig();
+  await assert.rejects(c.commands.run_js({ tabId: 1, code: 'bad', persist: true, pattern: 'https://a.com/p' }), /Error: bad/);
+  assert.equal((await store.list()).length, 0);
+});
+
+test('navigation: css at commit, html+js at DOMContentLoaded, creation order, failures skipped', async () => {
+  const { c, log, cdp } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, css: 'one{}', persist: true, pattern: p }); // e1
+  await c.commands.run_js({ tabId: 1, code: 'bad2', persist: true, pattern: p }); // e2 (kept: evaluate ok)
+  await c.commands.set_html({ tabId: 1, selector: '#x', html: '<i></i>', mode: 'outer', persist: true, pattern: p }); // e3
+  await c.commands.add_css({ tabId: 1, css: 'two{}', persist: true, pattern: p }); // e4
+  log.length = 0;
+  cdp.length = 0;
+  await c.onCommitted(1, 'https://a.com/p?reload=1');
+  assert.deepEqual(log.filter((l) => l[0] === 'insert').map((l) => l[2]), ['one{}']); // only the leading CSS run is early
+  log.length = 0;
+  await c.onDomReady(1, 'https://a.com/p?reload=1');
+  assert.deepEqual(log.filter((l) => l[0] === 'insert').map((l) => l[2]), ['two{}']); // the rest, after js and html
+  const order = cdp.filter(([m]) => m === 'Runtime.evaluate' || m === 'DOM.setOuterHTML').map(([m]) => m);
+  assert.deepEqual(order, ['Runtime.evaluate', 'DOM.setOuterHTML']); // js (e2) then html (e3)
+  // non-matching URL: nothing applied
+  log.length = 0;
+  cdp.length = 0;
+  await c.onCommitted(1, 'https://a.com/other');
+  await c.onDomReady(1, 'https://a.com/other');
+  assert.equal(log.length + cdp.length, 0);
+});
+
+test('page load re-applies only html edits (hydration overwrote them); a stale or unknown document is ignored', async () => {
+  const { c, cdp } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.set_html({ tabId: 1, selector: '#x', html: '<i></i>', persist: true, pattern: p });
+  await c.commands.run_js({ tabId: 1, code: 'once()', persist: true, pattern: p });
+  await c.commands.add_css({ tabId: 1, css: 'a{}', persist: true, pattern: p });
+  await c.onLoaded(1, p, 'd1'); // nothing committed yet
+  assert.equal(cdp.length > 0 && cdp.filter(([m]) => m === 'DOM.setOuterHTML').length, 1, 'only the live set_html so far');
+  await c.onCommitted(1, p, 'd1');
+  await c.onDomReady(1, p, 'd1');
+  cdp.length = 0;
+  await c.onLoaded(1, p, 'd1');
+  assert.deepEqual(cdp.map(([m]) => m), ['DOM.getDocument', 'DOM.querySelectorAll', 'DOM.setOuterHTML']);
+  cdp.length = 0;
+  await c.onLoaded(1, p, 'old-doc');
+  assert.deepEqual(cdp, []);
+});
+
+test('one failing edit is logged and the rest still apply', async () => {
+  const { c, log, store, cdp } = rig();
+  await store.add({ pattern: 'https://a.com/p', kind: 'js', payload: { code: 'bad' } });
+  await store.add({ pattern: 'https://a.com/p', kind: 'js', payload: { code: 'good' } });
+  await c.onDomReady(1, 'https://a.com/p');
+  assert.ok(log.some((l) => l[0] === 'warn' && /e1/.test(l[1])));
+  assert.deepEqual(cdp.filter(([m]) => m === 'Runtime.evaluate').map(([, p]) => p.expression), ['bad', 'good']);
+});
+
+test('remove_edit removes live css from matching tabs; unknown id errors; clear_edits too', async () => {
+  const { c, log } = rig();
+  await c.commands.add_css({ tabId: 1, css: 'one{}', persist: true, pattern: 'https://a.com/p' });
+  await c.commands.add_css({ tabId: 1, css: 'two{}', persist: true, pattern: 'https://a.com/p' });
+  log.length = 0;
+  assert.deepEqual(await c.commands.remove_edit({ id: 'e1' }), { removed: 'e1' });
+  assert.deepEqual(log, [['remove', 1, 'one{}']]);
+  await assert.rejects(c.commands.remove_edit({ id: 'e99' }), /No edit with id e99/);
+  assert.deepEqual(await c.commands.clear_edits({ pattern: '*' }), { removed: ['e2'] });
+  assert.deepEqual(log[1], ['remove', 1, 'two{}']);
+});
+
+// ---- replay order and document identity (review blockers 3 and 4)
+function orderedRig() {
+  const store = createEditStore(memStorage());
+  const events = [];
+  let release = null;
+  let hold = false;
+  const send = async (method, params) => {
+    if (method === 'Runtime.evaluate') events.push(['js', params.expression]);
+    return method === 'Runtime.evaluate' ? { result: { type: 'number', value: 1 } } : {};
+  };
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    page: quietPage,
+    access: allowAll,
+    tabs: { list: async () => [], reload: async () => {}, matching: async () => [] },
+    css: { insert: async (id, css) => void events.push(['css', css]), remove: async () => {} },
+    sessions: {
+      send: async (tabId) => {
+        events.push(['attach', tabId]);
+        if (hold) await new Promise((r) => (release = r));
+        return send;
+      },
+    },
+    warn: () => {},
+  });
+  return { store, c, events, holdAttach: () => (hold = true), release: () => release() };
+}
+const P = 'https://a.com/p';
+
+test('js saved before css replays js first: onCommitted then onDomReady keep creation order', async () => {
+  const { store, c, events } = orderedRig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'sees-no-sheet' } });
+  await store.add({ pattern: P, kind: 'css', payload: { css: 'late{}' } });
+  await c.onCommitted(1, P);
+  assert.deepEqual(events, []); // css must not jump ahead of the earlier js
+  await c.onDomReady(1, P);
+  assert.deepEqual(events.filter((e) => e[0] !== 'attach'), [['js', 'sees-no-sheet'], ['css', 'late{}']]);
+});
+
+test('css saved first is inserted at commit and not repeated at DOMContentLoaded', async () => {
+  const { store, c, events } = orderedRig();
+  await store.add({ pattern: P, kind: 'css', payload: { css: 'early{}' } });
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'later' } });
+  await c.onCommitted(1, P);
+  assert.deepEqual(events, [['css', 'early{}']]);
+  await c.onDomReady(1, P);
+  assert.deepEqual(events.filter((e) => e[0] !== 'attach'), [['css', 'early{}'], ['js', 'later']]);
+});
+
+test('replay for document A is dropped when the tab commits a non-matching document B during attach', async () => {
+  const { store, c, events, holdAttach, release } = orderedRig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'for-A' } });
+  await c.onCommitted(1, P);
+  holdAttach();
+  const replay = c.onDomReady(1, P);
+  await new Promise((r) => setTimeout(r, 10));
+  await c.onCommitted(1, 'https://b.com/other');
+  release();
+  await replay;
+  assert.deepEqual(events.filter((e) => e[0] === 'js'), []);
+});
+
+test('a stale DOMContentLoaded for A arriving after B committed does nothing', async () => {
+  const { store, c, events } = orderedRig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'for-A' } });
+  await c.onCommitted(1, 'https://b.com/other');
+  await c.onDomReady(1, P);
+  assert.deepEqual(events, []);
+});
+
+test('reload of the same URL: a new commit cancels the previous document\'s replay (documentId differs)', async () => {
+  const { store, c, events, holdAttach, release } = orderedRig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'x' } });
+  await c.onCommitted(1, P, 'doc1');
+  holdAttach();
+  const replay = c.onDomReady(1, P, 'doc1');
+  await new Promise((r) => setTimeout(r, 10));
+  await c.onCommitted(1, P, 'doc2');
+  release();
+  await replay;
+  assert.deepEqual(events.filter((e) => e[0] === 'js'), []);
+});
+
+// ---- review blockers after round 1: overlapping phases, attach failure
+test('DOMContentLoaded during a slow commit-time insert waits: each edit once, creation order', async () => {
+  const store = createEditStore(memStorage());
+  const done = [];
+  let releaseFirst;
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    page: quietPage,
+    access: allowAll,
+    tabs: { list: async () => [], reload: async () => {}, matching: async () => [] },
+    css: {
+      insert: async (id, css) => {
+        if (css === 'c1{}' && !releaseFirst) await new Promise((r) => (releaseFirst = r));
+        done.push(css);
+      },
+      remove: async () => {},
+    },
+    sessions: { send: async () => async (m, p) => (done.push(p.expression), { result: { type: 'number', value: 1 } }) },
+    warn: () => {},
+  });
+  await store.add({ pattern: P, kind: 'css', payload: { css: 'c1{}' } });
+  await store.add({ pattern: P, kind: 'css', payload: { css: 'c2{}' } });
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'j3' } });
+  const commit = c.onCommitted(1, P, 'd');
+  await new Promise((r) => setTimeout(r, 10));
+  const ready = c.onDomReady(1, P, 'd');
+  await new Promise((r) => setTimeout(r, 10));
+  releaseFirst();
+  await Promise.all([commit, ready]);
+  assert.deepEqual(done, ['c1{}', 'c2{}', 'j3']);
+});
+
+test('debugger attach failure skips html/js but still applies later css', async () => {
+  const store = createEditStore(memStorage());
+  const events = [];
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    page: quietPage,
+    access: allowAll,
+    tabs: { list: async () => [], reload: async () => {}, matching: async () => [] },
+    css: { insert: async (id, css) => void events.push(['css', css]), remove: async () => {} },
+    sessions: { send: async () => { throw new Error('Cannot attach'); } },
+    warn: (m) => events.push(['warn', m]),
+  });
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'j1' } });
+  await store.add({ pattern: P, kind: 'css', payload: { css: 'c2{}' } });
+  await c.onCommitted(1, P, 'd');
+  await c.onDomReady(1, P, 'd');
+  assert.deepEqual(events, [['warn', 'attach failed; skipping html/js edits'], ['css', 'c2{}']]);
+});
+
+// ---- sets
+test('store: edits saved before sets existed load as the default set and stay enabled', async () => {
+  const mem = memStorage();
+  await mem.set({ edits: [{ id: 'e1', seq: 1, pattern: 'https://a.com/p', kind: 'css', payload: { css: 'a{}' } }], seq: 1 });
+  const store = createEditStore(mem);
+  assert.equal((await store.list())[0].set, 'default');
+  assert.equal((await store.matching('https://a.com/p', ['css'])).length, 1);
+});
+
+test('store: sets switch independently; all-off pauses the ones that were on and all-on brings exactly those back', async () => {
+  const store = createEditStore(memStorage());
+  const p = 'https://a.com/p';
+  await store.add({ pattern: p, kind: 'css', payload: { css: 'a{}' }, set: 'A', note: 'red' });
+  await store.add({ pattern: p, kind: 'css', payload: { css: 'b{}' }, set: 'B' });
+  await store.add({ pattern: p, kind: 'css', payload: { css: 'c{}' }, set: 'C' });
+  await store.add({ pattern: 'https://other.com/', kind: 'css', payload: { css: 'o{}' }, set: 'O' });
+  const on = async () => (await store.matching(p, ['css'])).map((e) => e.set);
+  assert.deepEqual(await on(), ['A', 'B', 'C'], 'several sets on at once, in edit order');
+  await store.toggle(p, 'B', false);
+  assert.deepEqual(await on(), ['A', 'C']);
+  await store.toggle(p, null, false);
+  assert.deepEqual(await on(), []);
+  await store.toggle(p, null, true);
+  assert.deepEqual(await on(), ['A', 'C'], 'B stays off: it was off before all-off');
+  await store.toggle(p, 'A', false);
+  await store.toggle(p, 'C', false);
+  await store.toggle(p, null, true);
+  assert.deepEqual(await on(), ['A', 'B', 'C'], 'nothing paused: all-on switches every set on');
+  assert.equal((await store.sets()).O, undefined, 'a set on another page is untouched');
+  await assert.rejects(store.toggle(p, 'O', true), /No edits in set "O"/);
+  await store.describe('A', 'Makes the title red.');
+  const a = (await store.page(p)).find((s) => s.name === 'A');
+  assert.equal(a.overview, 'Makes the title red.');
+  assert.equal(a.edits[0].note, 'red');
+});
+
+test('unsaved add_css and set_html mark the tab; unsaved run_js does not (reads are not edits)', async () => {
+  const { c, log } = rig();
+  await c.commands.add_css({ tabId: 1, css: 'a{}' });
+  await c.commands.set_html({ tabId: 1, selector: '#x', html: '<i></i>' });
+  await c.commands.run_js({ tabId: 1, code: 'document.title' });
+  assert.deepEqual(log.filter((l) => l[0] === 'touch'), [['touch', 1], ['touch', 1]]);
+});
+
+test('saving into set B switches B on and leaves A on: no css removed, no reload', async () => {
+  const { c, log, store } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A' });
+  await store.toggle(p, 'A', false);
+  await c.commands.add_css({ tabId: 1, url: p, css: 'b{}', persist: true, pattern: p, set: 'B' });
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a2{}', persist: true, pattern: p, set: 'A' });
+  assert.deepEqual((await store.matching(p, ['css'])).map((e) => e.payload.css), ['a{}', 'b{}', 'a2{}'], 'saving into A switched A back on');
+  assert.deepEqual(log.filter((l) => l[0] === 'remove' || l[0] === 'reload'), []);
+});
+
+test('use_set: css-only switches in place; html/js or unsaved edits need a reload', async () => {
+  const p = 'https://a.com/p';
+  {
+    const { c, log } = rig();
+    await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A' });
+    await c.commands.add_css({ tabId: 1, url: p, css: 'b{}', persist: true, pattern: p, set: 'B' });
+    log.length = 0;
+    assert.deepEqual(await c.commands.use_set({ tabId: 1, url: p, set: 'B', on: false }), { reloaded: false });
+    assert.deepEqual(log, [['remove', 1, 'b{}']]);
+    log.length = 0;
+    assert.deepEqual(await c.commands.use_set({ tabId: 1, url: p, set: 'B', on: true }), { reloaded: false });
+    assert.deepEqual(log, [['insert', 1, 'b{}']]);
+    log.length = 0;
+    assert.deepEqual(await c.commands.use_set({ tabId: 1, url: p, on: false }), { reloaded: false }); // all off
+    assert.deepEqual(log, [['remove', 1, 'a{}'], ['remove', 1, 'b{}']]);
+  }
+  {
+    const { c, log } = rig();
+    await c.commands.set_html({ tabId: 1, url: p, selector: '#x', html: '<i></i>', persist: true, pattern: p, set: 'A' });
+    log.length = 0;
+    assert.deepEqual(await c.commands.use_set({ tabId: 1, url: p, set: 'A', on: false }), { reloaded: true });
+    assert.deepEqual(log.filter((l) => l[0] === 'reload'), [['reload', 1]]);
+  }
+  {
+    const { c, setLive } = rig();
+    await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A' });
+    setLive(2);
+    assert.deepEqual(await c.commands.use_set({ tabId: 1, url: p, on: false }), { reloaded: true });
+  }
+});
+
+test('a set that is off replays nothing at commit, DOMContentLoaded or load', async () => {
+  const { c, log, cdp, store } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A' });
+  await c.commands.set_html({ tabId: 1, url: p, selector: '#x', html: '<i></i>', persist: true, pattern: p, set: 'A' });
+  await c.commands.run_js({ tabId: 1, url: p, code: '1', persist: true, pattern: p, set: 'A' });
+  await store.toggle(p, null, false);
+  log.length = 0;
+  cdp.length = 0;
+  await c.onCommitted(1, p, 'd1');
+  await c.onDomReady(1, p, 'd1');
+  await c.onLoaded(1, p, 'd1');
+  assert.deepEqual(log.filter((l) => l[0] === 'insert'), []);
+  assert.deepEqual(cdp, []);
+});
+
+test('pageState lists the sets on the page with notes, and the unsaved count', async () => {
+  const { c, setLive } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A', note: 'red title' });
+  await c.commands.describe_set({ set: 'A', overview: 'Red title.' });
+  setLive(1);
+  const st = await c.pageState(1, p);
+  assert.equal(st.live, 1);
+  assert.deepEqual(st.sets.map((s) => [s.name, s.enabled, s.overview, s.edits[0].note]), [['A', true, 'Red title.', 'red title']]);
+});
+
+// ---- set awareness
+test('the page is told which sets are on: at commit, again at DOMContentLoaded, and after a switch without reload', async () => {
+  const { c, store, stamps } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'compact' });
+  await c.commands.run_js({ tabId: 1, url: p, code: '1', persist: true, pattern: p, set: 'toolkit' });
+  assert.deepEqual(stamps.at(-1), [1, ['compact', 'toolkit']], 'saving into a set tells the page');
+  stamps.length = 0;
+  await c.onCommitted(1, p, 'd1');
+  await c.onDomReady(1, p, 'd1');
+  assert.deepEqual(stamps, [[1, ['compact', 'toolkit']], [1, ['compact', 'toolkit']]]);
+  stamps.length = 0;
+  await c.commands.use_set({ tabId: 1, url: p, set: 'compact', on: false }); // css only: no reload
+  assert.deepEqual(stamps, [[1, ['toolkit']]]);
+  await store.toggle(p, null, false);
+  stamps.length = 0;
+  await c.onCommitted(1, p, 'd2');
+  assert.deepEqual(stamps, [[1, []]], 'all off: the page still hears it, as an empty list');
+});
+
+test('a failing stamp (e.g. a chrome:// page) is logged and replay goes on', async () => {
+  const store = createEditStore(memStorage());
+  const inserted = [];
+  const warns = [];
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    access: allowAll,
+    page: { stamp: async () => { throw new Error('Cannot access contents'); } },
+    tabs: { list: async () => [], reload: async () => {}, matching: async () => [] },
+    css: { insert: async (id, x) => void inserted.push(x), remove: async () => {} },
+    sessions: { send: async () => async () => ({}) },
+    warn: (...a) => warns.push(a.join(' ')),
+  });
+  await store.add({ pattern: 'https://a.com/', kind: 'css', payload: { css: 'a{}' } });
+  await c.onCommitted(1, 'https://a.com/', 'd1');
+  assert.deepEqual(inserted, ['a{}']);
+  assert.match(warns[0], /stamp Cannot access contents/);
+});
+
+test('list_sets gives the sets for the page with on/off', async () => {
+  const { c, store } = rig();
+  const p = 'https://a.com/p';
+  await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A' });
+  await c.commands.add_css({ tabId: 1, url: p, css: 'b{}', persist: true, pattern: p, set: 'B' });
+  await store.toggle(p, 'A', false);
+  assert.deepEqual((await c.commands.list_sets({ url: p })).map((s) => [s.name, s.enabled]), [['A', false], ['B', true]]);
+});
+
+// ---- deleting sets
+test('delete_set removes the set and its edits; css leaves open tabs; the tab reloads only if it had html/js from an on set', async () => {
+  const p = 'https://a.com/p';
+  {
+    const { c, log, store } = rig();
+    await c.commands.add_css({ tabId: 1, url: p, css: 'a{}', persist: true, pattern: p, set: 'A', note: 'x' });
+    await c.commands.set_html({ tabId: 1, url: p, selector: '#x', html: '<i></i>', persist: true, pattern: p, set: 'A' });
+    await c.commands.add_css({ tabId: 1, url: p, css: 'b{}', persist: true, pattern: p, set: 'B' });
+    await c.commands.describe_set({ set: 'A', overview: 'gone soon' });
+    log.length = 0;
+    assert.deepEqual(await c.commands.delete_set({ name: 'A', tabId: 1, url: p }), { removed: 2, reloaded: true });
+    assert.deepEqual(log.filter((l) => l[0] === 'remove' || l[0] === 'reload'), [['remove', 1, 'a{}'], ['reload', 1]]);
+    assert.deepEqual((await store.list()).map((e) => e.set), ['B']);
+    assert.equal((await store.sets()).A, undefined, 'overview and state go too');
+    await assert.rejects(c.commands.delete_set({ name: 'A' }), /No set named "A"/);
+  }
+  {
+    const { c, log, store } = rig();
+    await c.commands.set_html({ tabId: 1, url: p, selector: '#x', html: '<i></i>', persist: true, pattern: p, set: 'A' });
+    await store.toggle(p, 'A', false);
+    log.length = 0;
+    assert.deepEqual(await c.commands.delete_set({ name: 'A', tabId: 1, url: p }), { removed: 1, reloaded: false }, 'an off set is not on the page');
+    assert.equal(log.some((l) => l[0] === 'reload'), false);
+  }
+});
+
+// ---- optional site access
+test('without site access every page command fails with what to tell the user, and touches nothing', async () => {
+  const { c, log, cdp, block } = rig();
+  block('https://a.com');
+  for (const [cmd, args] of [['run_js', { code: '1' }], ['get_html', {}], ['set_html', { selector: 'p', html: '<p></p>' }], ['add_css', { css: 'a{}' }], ['screenshot', {}]]) {
+    await assert.rejects(c.commands[cmd]({ tabId: 1, ...args }), /doesn't have access to a\.com yet\. Ask the user to click the Pagefork icon/, cmd);
+  }
+  assert.deepEqual(cdp, []);
+  assert.equal(log.some((l) => l[0] === 'insert' || l[0] === 'wake'), false);
+  assert.equal((await c.commands.run_js({ tabId: 2, code: '1' })).value, 1, 'another site with access still works');
+});
+
+test('without site access saved edits are not replayed on that page', async () => {
+  const { c, log, cdp, block, store } = rig();
+  const p = 'https://a.com/p';
+  await store.add({ pattern: p, kind: 'css', payload: { css: 'a{}' } });
+  await store.add({ pattern: p, kind: 'js', payload: { code: '1' } });
+  await store.add({ pattern: p, kind: 'html', payload: { selector: '#x', html: '<i></i>' } });
+  block('https://a.com');
+  await c.onCommitted(1, p, 'd1');
+  await c.onDomReady(1, p, 'd1');
+  await c.onLoaded(1, p, 'd1');
+  assert.deepEqual([log.filter((l) => l[0] === 'insert'), cdp], [[], []]);
+  assert.equal((await c.pageState(1, p)).access, false);
+});
