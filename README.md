@@ -2,7 +2,7 @@
 
 Let your AI coding agent edit any website live in your own Chrome. Save the changes as sets you switch on and off, share them as files, and keep everything on your machine.
 
-**[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** (in review: until it's approved, load `extension/` unpacked) · `npx pagefork`
+**[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** (in review) · [Download the extension zip](https://github.com/anh-chu/pagefork/releases/latest/download/pagefork-extension.zip) to load unpacked · `npx pagefork`
 
 ![Pagefork: your AI agent edits any website, live](https://raw.githubusercontent.com/anh-chu/pagefork/main/store/images/screenshot-1-hero.png)
 
@@ -15,7 +15,7 @@ Let your AI coding agent edit any website live in your own Chrome. Save the chan
 
 ## Quick start
 
-1. Install the [Pagefork extension from the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk). While the listing is in review, load `extension/` unpacked instead: open `chrome://extensions`, turn on Developer mode, click **Load unpacked**.
+1. Install the [Pagefork extension from the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk). Or load it unpacked: [download the zip](https://github.com/anh-chu/pagefork/releases/latest/download/pagefork-extension.zip) from the latest release, unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder.
 2. Run `npx pagefork`. It creates your token and prints what to paste into the extension's Settings and how to add Pagefork to your agent:
 
    ```
