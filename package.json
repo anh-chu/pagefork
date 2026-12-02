@@ -1,6 +1,6 @@
 {
   "name": "pagefork",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Let your AI coding agent edit any website live in Chrome. Change sets you toggle and share. Local, free, open source.",
   "type": "module",
   "bin": {

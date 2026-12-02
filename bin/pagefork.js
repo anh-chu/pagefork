@@ -23,8 +23,8 @@ function setup() {
   const unpacked = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
   console.log(`Pagefork setup
 
-1. Install the Pagefork extension from the Chrome Web Store
-   (or load it unpacked from ${unpacked}).
+1. Install the Pagefork extension: https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk
+   (or load it unpacked from ${unpacked} via chrome://extensions, Developer mode, Load unpacked).
 
 2. In the extension's Settings, enter:
      Bridge URL  ${url}

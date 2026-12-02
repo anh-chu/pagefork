@@ -2,6 +2,8 @@
 
 Let your AI coding agent edit any website live in your own Chrome. Save the changes as sets you switch on and off, share them as files, and keep everything on your machine.
 
+**[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** (in review: until it's approved, load `extension/` unpacked) · `npx pagefork`
+
 ![Pagefork: your AI agent edits any website, live](https://raw.githubusercontent.com/anh-chu/pagefork/main/store/images/screenshot-1-hero.png)
 
 - **Edit any page** — HTML, CSS and JavaScript, from Claude Code, Cursor, Codex or any MCP client.
@@ -13,7 +15,7 @@ Let your AI coding agent edit any website live in your own Chrome. Save the chan
 
 ## Quick start
 
-1. Install the Pagefork extension from the Chrome Web Store (or load `extension/` unpacked from this repo).
+1. Install the [Pagefork extension from the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk). While the listing is in review, load `extension/` unpacked instead: open `chrome://extensions`, turn on Developer mode, click **Load unpacked**.
 2. Run `npx pagefork`. It creates your token and prints what to paste into the extension's Settings and how to add Pagefork to your agent:
 
    ```
