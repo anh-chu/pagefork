@@ -4,6 +4,8 @@ Let your AI coding agent edit any website live in your own Chrome. Save the chan
 
 **[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** · [Download the extension zip](https://github.com/anh-chu/pagefork/releases/latest/download/pagefork-extension.zip) to load unpacked · `npx pagefork`
 
+[![pagefork MCP server](https://glama.ai/mcp/servers/anh-chu/pagefork/badges/score.svg)](https://glama.ai/mcp/servers/anh-chu/pagefork)
+
 ![Pagefork: your AI agent edits any website, live](https://raw.githubusercontent.com/anh-chu/pagefork/main/store/images/screenshot-1-hero.png)
 
 - **Edit any page** — HTML, CSS and JavaScript, from Claude Code, Cursor, Codex or any MCP client.
