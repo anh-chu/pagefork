@@ -2,7 +2,7 @@
 
 Let your AI coding agent edit any website live in your own Chrome. Save the changes as sets you switch on and off, share them as files, and keep everything on your machine.
 
-**[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** (in review) · [Download the extension zip](https://github.com/anh-chu/pagefork/releases/latest/download/pagefork-extension.zip) to load unpacked · `npx pagefork`
+**[Get Pagefork on the Chrome Web Store](https://chromewebstore.google.com/detail/jhhbblcfpgbfnlloaajepdmdfnkkdokk)** · [Download the extension zip](https://github.com/anh-chu/pagefork/releases/latest/download/pagefork-extension.zip) to load unpacked · `npx pagefork`
 
 ![Pagefork: your AI agent edits any website, live](https://raw.githubusercontent.com/anh-chu/pagefork/main/store/images/screenshot-1-hero.png)
 
