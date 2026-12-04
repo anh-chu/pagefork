@@ -25,7 +25,7 @@ $('save').addEventListener('click', async () => {
 // Live connection state, read from the toolbar badge background.js keeps (ON, OFF, AUTH, DUP, …).
 const CONN = {
   ON: ['on', 'Connected'],
-  AUTH: ['bad', "The token doesn't match the bridge. Run npx pagefork token to see the right one."],
+  AUTH: ['bad', "The token doesn't match the bridge's."],
   DUP: ['bad', 'Another browser is connected to this bridge.'],
   OFF: ['', 'Not connected. Waiting for the bridge: it starts when your agent uses Pagefork.'],
   '…': ['', 'Connecting…'],

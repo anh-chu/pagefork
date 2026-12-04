@@ -102,7 +102,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     previewImport: () => store.previewImport(msg.text),
     import: () => commands.import_sets({ text: msg.text }),
     setEdits: async () => ({ edits: (await store.list()).filter((e) => e.set === msg.set).sort((a, b) => a.seq - b.seq), overview: (await store.sets())[msg.set]?.overview }),
-    saveSet: () => commands.save_set({ name: msg.set, overview: msg.overview, edits: msg.edits }),
+    saveSet: () => commands.save_set({ name: msg.set, overview: msg.overview, edits: msg.edits, seen: msg.seen }),
   }[msg.type];
   if (!run) return false;
   run().then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: err.message }));

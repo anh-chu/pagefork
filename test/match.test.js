@@ -57,4 +57,6 @@ test('* in the host matches subdomains, not the bare domain', () => {
   assert.equal(urlMatches('https://*.example.com/*', 'https://example.com/a'), false);
   assert.equal(urlMatches('https://*example.com/*', 'https://example.com/a'), true);
   assert.equal(urlMatches('https://*.example.com/*', 'https://evil.com/?x=.example.com/'), false);
+  assert.equal(urlMatches('*://*.example.com/*', 'https://evil.com/?x=.example.com/'), false);
+  assert.equal(urlMatches('*://*.example.com/*', 'http://a.example.com/x'), true);
 });

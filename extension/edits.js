@@ -109,8 +109,9 @@ export function createEditStore(storage) {
         return { gone, wasOn: info?.enabled !== false };
       }),
     // Replaces a set's edits and overview from the editor. Edits keep their id and seq when `id` names one of
-    // the set's edits; others are added. Returns the set's edits before and after, and whether the set is on.
-    saveSet: (name, { overview, edits: input }) =>
+    // the set's edits; others are added. `seen` lists the ids the editor loaded: edits saved into the set since
+    // (say by the agent) are kept. Returns the replaced edits, their replacements, and whether the set is on.
+    saveSet: (name, { overview, edits: input, seen = [] }) =>
       serial(async () => {
         if (!input.length) throw new Error('A set needs at least one edit. Delete the set instead.');
         input.forEach((e, i) => {
@@ -122,7 +123,7 @@ export function createEditStore(storage) {
           if (bad) throw new Error(`Edit ${i + 1}: ${bad}`);
         });
         const { edits, seq, sets } = await load();
-        const before = edits.filter((e) => e.set === name);
+        const before = edits.filter((e) => e.set === name && seen.includes(e.id));
         let n = seq;
         const after = input.map(({ id, pattern, kind, payload, note }) => {
           const old = before.find((e) => e.id === id && e.kind === kind);
@@ -131,7 +132,7 @@ export function createEditStore(storage) {
         });
         const { overview: _, ...info } = sets[name] ?? {};
         const nextInfo = { ...info, ...(overview?.trim() && { overview: overview.trim().slice(0, 1000) }) };
-        await storage.set({ edits: [...edits.filter((e) => e.set !== name), ...after], seq: n, sets: { ...sets, [name]: nextInfo } });
+        await storage.set({ edits: [...edits.filter((e) => !before.includes(e)), ...after], seq: n, sets: { ...sets, [name]: nextInfo } });
         return { before, after, on: enabled(sets, name) };
       }),
     describe: (name, overview) =>

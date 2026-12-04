@@ -7,12 +7,12 @@ const globBody = (glob, star) =>
     .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
     .join(star);
 
-// `*` matches anything. In the host of a pattern that spells out a path (https://*.a.com/…) it stays inside
-// the host, so it can't reach a look-alike in another site's path or query.
+// `*` matches anything. In the scheme and host of a pattern that spells out a path (https://*.a.com/…) it stays inside
+// that part, so it can't reach a look-alike in another site's path or query.
 export function globToRegExp(glob) {
-  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)(\/[\s\S]*)$/i.exec(glob);
+  const m = /^([a-z*][a-z0-9+.*-]*:\/\/)([^/]*)(\/[\s\S]*)$/i.exec(glob);
   if (!m) return new RegExp(`^${globBody(glob, '[\\s\\S]*')}$`);
-  return new RegExp(`^${globBody(m[1], '')}${globBody(m[2], '[^/?#]*')}${globBody(m[3], '[\\s\\S]*')}$`);
+  return new RegExp(`^${globBody(m[1], '[a-z0-9+.-]*')}${globBody(m[2], '[^/?#]*')}${globBody(m[3], '[\\s\\S]*')}$`);
 }
 
 export function stripHash(url) {

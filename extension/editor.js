@@ -15,6 +15,7 @@ const name = new URLSearchParams(location.search).get('set') ?? '';
 const LABEL = { css: 'CSS', js: 'JavaScript', html: 'HTML' };
 let rows = []; // {id?, kind, fields}
 let dirty = false;
+let seen = []; // ids loaded, so a save keeps edits added elsewhere meanwhile
 
 // A plain textarea that behaves like a small code editor: Tab indents, Shift+Tab outdents, Enter keeps indentation.
 function codeArea(value) {
@@ -116,9 +117,9 @@ for (const b of document.querySelectorAll('.add button')) {
 
 $('save').onclick = async () => {
   try {
-    const { reloaded } = await send({ type: 'saveSet', set: name, overview: $('overview').value, edits: collect() });
+    const { needReload } = await send({ type: 'saveSet', set: name, overview: $('overview').value, edits: collect(), seen });
     dirty = false;
-    status(reloaded ? `Saved. Reloaded ${reloaded} tab${reloaded === 1 ? '' : 's'}.` : 'Saved.');
+    status(needReload ? `Saved. Reload ${needReload === 1 ? 'the open page' : `${needReload} open pages`} to see the html and js changes.` : 'Saved.');
     await load();
   } catch (e) {
     status(e.message, true);
@@ -143,6 +144,7 @@ async function load() {
   document.title = `${name} · Pagefork`;
   $('overview').value = overview ?? '';
   rows = edits.map(makeRow);
+  seen = edits.map((e) => e.id);
   render();
 }
 

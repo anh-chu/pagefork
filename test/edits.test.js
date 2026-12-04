@@ -546,6 +546,7 @@ test('saveSet keeps ids of kept edits, adds new ones, drops removed ones and set
   await s.add({ pattern: A, kind: 'css', payload: { css: 'o{}' }, set: 'other' });
   const { before, after, on } = await s.saveSet('x', {
     overview: ' Reworked ',
+    seen: ['e1', 'e2'],
     edits: [
       { id: e1.id, kind: 'css', pattern: 'https://*.a.com/*', payload: { css: 'b{}' }, note: 'wider' },
       { kind: 'html', pattern: A, payload: { selector: 'h1', html: '<h1>Hi</h1>', mode: 'outer' } },
@@ -568,16 +569,17 @@ test('save_set swaps css in open tabs and reloads tabs whose html/js changed', a
   log.length = 0;
   const r = await c.commands.save_set({
     name: 'x',
+    seen: [css.id, js.id],
     edits: [
       { id: css.id, kind: 'css', pattern: 'https://a.com/p', payload: { css: 'new{}' } },
       { id: js.id, kind: 'js', pattern: 'https://a.com/p', payload: { code: '1' } },
     ],
   });
-  assert.deepEqual(r, { reloaded: 0 });
+  assert.deepEqual(r, { needReload: 0 });
   assert.deepEqual(log.filter(([k]) => k === 'remove' || k === 'insert' || k === 'reload'), [['remove', 1, 'old{}'], ['insert', 1, 'new{}']]);
   log.length = 0;
-  assert.deepEqual(await c.commands.save_set({ name: 'x', edits: [{ id: css.id, kind: 'css', pattern: 'https://a.com/p', payload: { css: 'new{}' } }, { id: js.id, kind: 'js', pattern: 'https://a.com/p', payload: { code: '2' } }] }), { reloaded: 1 });
-  assert.deepEqual(log.filter(([k]) => k === 'reload'), [['reload', 1]]);
+  assert.deepEqual(await c.commands.save_set({ name: 'x', seen: [css.id, js.id], edits: [{ id: css.id, kind: 'css', pattern: 'https://a.com/p', payload: { css: 'new{}' } }, { id: js.id, kind: 'js', pattern: 'https://a.com/p', payload: { code: '2' } }] }), { needReload: 1 });
+  assert.deepEqual(log.filter(([k]) => k === 'reload'), []);
 });
 
 test('save_set on a switched-off set only takes old css out', async () => {
@@ -585,6 +587,15 @@ test('save_set on a switched-off set only takes old css out', async () => {
   const css = await store.add({ pattern: 'https://a.com/p', kind: 'css', payload: { css: 'old{}' }, set: 'x' });
   await store.toggle('https://a.com/p', 'x', false);
   log.length = 0;
-  await c.commands.save_set({ name: 'x', edits: [{ id: css.id, kind: 'css', pattern: 'https://a.com/p', payload: { css: 'new{}' } }] });
+  await c.commands.save_set({ name: 'x', seen: [css.id], edits: [{ id: css.id, kind: 'css', pattern: 'https://a.com/p', payload: { css: 'new{}' } }] });
   assert.deepEqual(log.filter(([k]) => k === 'insert' || k === 'reload'), []);
+});
+
+test('saveSet keeps edits saved into the set after the editor loaded it', async () => {
+  const s = createEditStore(memStorage());
+  const e1 = await s.add({ pattern: A, kind: 'css', payload: { css: 'a{}' }, set: 'x' });
+  const late = await s.add({ pattern: A, kind: 'css', payload: { css: 'late{}' }, set: 'x' });
+  const { before } = await s.saveSet('x', { seen: [e1.id], edits: [{ id: e1.id, kind: 'css', pattern: A, payload: { css: 'b{}' } }] });
+  assert.deepEqual(before.map((e) => e.id), [e1.id]);
+  assert.deepEqual((await s.list()).filter((e) => e.set === 'x').map((e) => [e.id, e.payload.css]).sort(), [[e1.id, 'b{}'], [late.id, 'late{}']]);
 });
