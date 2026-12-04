@@ -18,13 +18,46 @@
   #importError { color: #cf222e; }
   button.danger { color: #cf222e; font-weight: 600; }
   .sites { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .steps { padding-left: 20px; }
+  .steps li { margin: 0 0 20px; }
+  pre { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre button { padding: 2px 10px; font-size: 12px; }
+  .conn { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .conn::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .conn.on::before { background: #2ea043; }
+  .conn.bad::before { background: #cf222e; }
+  details { margin-bottom: 8px; }
+  summary { cursor: pointer; }
 </style>
-<h2>Connection</h2>
-<label class="field" for="url">Bridge URL</label>
-<input id="url" placeholder="ws://localhost:8787/ext" autocomplete="off">
-<label class="field" for="token">Token</label>
-<input id="token" type="password" autocomplete="off">
-<p><button id="save">Save</button><span id="status" class="status"></span></p>
+<h2 id="setup">Connect your agent</h2>
+<p id="conn" class="conn"></p>
+<ol class="steps">
+  <li>
+    <b>Get your bridge URL and token.</b> In a terminal on the computer your agent runs on:
+    <pre><code>npx pagefork</code><button class="copy" data-copy="npx pagefork">Copy</button></pre>
+  </li>
+  <li>
+    <b>Paste them here.</b>
+    <label class="field" for="url">Bridge URL</label>
+    <input id="url" placeholder="ws://localhost:8787/ext" autocomplete="off" spellcheck="false">
+    <label class="field" for="token">Token</label>
+    <input id="token" type="password" autocomplete="off">
+    <p><button id="save">Save</button><span id="status" class="status"></span></p>
+  </li>
+  <li>
+    <b>Add Pagefork to your agent.</b> Claude Code:
+    <pre><code>claude mcp add pagefork -- npx -y pagefork mcp</code><button class="copy" data-copy="claude mcp add pagefork -- npx -y pagefork mcp">Copy</button></pre>
+    Cursor, Codex and other MCP clients: run <code>npx -y pagefork mcp</code> as a stdio server. <code>npx pagefork</code> prints the config for each.
+  </li>
+  <li>
+    <b>Ask your agent to change a page.</b> The bridge starts with your agent, so the status above turns to Connected once your agent uses Pagefork. To connect without an agent, run <code>npx pagefork start</code>.
+  </li>
+</ol>
+<details>
+  <summary>Chrome on another computer</summary>
+  <p>The bridge only accepts this computer by default. Start it with <code>PAGEFORK_HOST=0.0.0.0</code>, for example <code>claude mcp add pagefork -e PAGEFORK_HOST=0.0.0.0 -- npx -y pagefork mcp</code>, and use <code>ws://&lt;that-computer-ip&gt;:8787/ext</code> as the bridge URL. The connection isn't encrypted: use it only on networks you trust.</p>
+</details>
 
 <h2 id="site-access">Site access</h2>
 <p id="accessStatus" class="muted"></p>

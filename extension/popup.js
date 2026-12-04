@@ -3,6 +3,7 @@ import { downloadBundle } from './lib/download.js';
 import { originPattern } from './lib/access.js';
 
 const $ = (id) => document.getElementById(id);
+const editorUrl = (set) => chrome.runtime.getURL(`editor.html?set=${encodeURIComponent(set)}`);
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
 async function send(msg) {
@@ -19,7 +20,7 @@ function el(tag, props = {}, children = []) {
 
 function render(state) {
   $('dot').classList.toggle('on', state.connected);
-  $('status').textContent = state.connected ? 'Connected' : 'Not connected';
+  $('status').replaceChildren(state.connected ? 'Connected' : el('a', { href: '#', textContent: 'Not connected', onclick: openSetup }));
   try {
     const u = new URL(state.url);
     $('page').textContent = u.host + u.pathname;
@@ -62,13 +63,18 @@ function render(state) {
       ev.preventDefault(); // inside <summary>: export, don't toggle
       exportSets([s.name]);
     };
+    const edit = el('button', { className: 'link', textContent: 'Edit' });
+    edit.onclick = (ev) => {
+      ev.preventDefault();
+      chrome.tabs.create({ url: editorUrl(s.name) });
+    };
     const del = el('button', { className: 'link', textContent: 'Delete' });
     del.onclick = (ev) => {
       ev.preventDefault();
       confirmTwice(del, 'Confirm delete', () => deleteSet(s.name));
     };
     const edits = el('details', {}, [
-      el('summary', {}, [`${s.edits.length} edit${s.edits.length === 1 ? '' : 's'} · `, exp, ' · ', del]),
+      el('summary', {}, [`${s.edits.length} edit${s.edits.length === 1 ? '' : 's'} · `, edit, ' · ', exp, ' · ', del]),
       el('ul', {}, s.edits.map((e) => el('li', {}, [el('span', { className: 'kind', textContent: e.kind }), el('span', { textContent: describeEdit(e) })]))),
     ]);
     return el('div', { className: `set${s.enabled ? '' : ' off'}` }, [
@@ -148,6 +154,10 @@ $('import').onclick = (ev) => {
   ev.preventDefault();
   chrome.tabs.create({ url: chrome.runtime.getURL('options.html#import') }); // a file picker would close this popup
 };
+function openSetup(ev) {
+  ev.preventDefault();
+  chrome.tabs.create({ url: chrome.runtime.getURL('options.html#setup') });
+}
 $('settings').onclick = (ev) => {
   ev.preventDefault();
   chrome.runtime.openOptionsPage();

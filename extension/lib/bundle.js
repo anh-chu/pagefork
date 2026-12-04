@@ -23,7 +23,7 @@ export function makeBundle(sets, edits, exportedAt = new Date().toISOString()) {
 
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
 
-function checkPayload(kind, p) {
+export function checkPayload(kind, p) {
   if (!p || typeof p !== 'object') return 'payload missing';
   if (kind === 'css') return str(p.css, 200000) ? null : 'css must be a string';
   if (kind === 'js') return str(p.code, 200000) ? null : 'code must be a string';

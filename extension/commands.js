@@ -110,6 +110,35 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
       for (const t of await tabs.list()) await marks.refresh(t.id, t.url).catch((err) => warn('badge', err.message));
       return imported;
     },
+    // From the set editor. Old css leaves open tabs; if the set is on, new css goes in at once and tabs whose
+    // html/js edits changed reload.
+    save_set: async ({ name, overview, edits }) => {
+      const { before, after, on } = await store.saveSet(name, { overview, edits });
+      const key = (e) => JSON.stringify([e.pattern, e.kind, e.payload]);
+      const gone = before.filter((e) => !after.some((x) => key(x) === key(e)));
+      const added = after.filter((e) => !before.some((x) => key(x) === key(e)));
+      await dropCss(gone);
+      const reload = new Set();
+      const touched = new Map();
+      if (on) {
+        for (const e of gone.filter((x) => x.kind !== 'css')) for (const t of await tabs.matching(e.pattern)) reload.add(t.id);
+        for (const e of added) {
+          for (const t of await tabs.matching(e.pattern)) {
+            if (!(await access.has(t.url ?? ''))) continue;
+            touched.set(t.id, t.url);
+            if (e.kind !== 'css') reload.add(t.id);
+            else await css.insert(t.id, e.payload.css).catch((err) => warn('insertCSS', err.message));
+          }
+        }
+      }
+      for (const id of reload) await tabs.reload(id);
+      for (const [id, url] of touched) {
+        if (reload.has(id)) continue;
+        await stampPage(id, url);
+        await marks.refresh(id, url).catch((err) => warn('badge', err.message));
+      }
+      return { reloaded: reload.size };
+    },
     remove_edit: async ({ id }) => {
       const e = await store.remove(id);
       if (!e) throw new Error(`No edit with id ${id}`);

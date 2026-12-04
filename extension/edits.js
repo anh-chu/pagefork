@@ -1,5 +1,5 @@
 import { urlMatches, patternCovers } from './lib/match.js';
-import { makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
+import { checkPayload, makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
 
 export const DEFAULT_SET = 'default';
 export const KINDS = ['css', 'html', 'js'];
@@ -107,6 +107,32 @@ export function createEditStore(storage) {
         const { [name]: info, ...rest } = sets;
         await storage.set({ edits: edits.filter((e) => e.set !== name), sets: rest });
         return { gone, wasOn: info?.enabled !== false };
+      }),
+    // Replaces a set's edits and overview from the editor. Edits keep their id and seq when `id` names one of
+    // the set's edits; others are added. Returns the set's edits before and after, and whether the set is on.
+    saveSet: (name, { overview, edits: input }) =>
+      serial(async () => {
+        if (!input.length) throw new Error('A set needs at least one edit. Delete the set instead.');
+        input.forEach((e, i) => {
+          const bad = !KINDS.includes(e.kind)
+            ? `unknown kind ${e.kind}`
+            : typeof e.pattern !== 'string' || !e.pattern.trim()
+              ? 'pages pattern is empty'
+              : checkPayload(e.kind, e.payload);
+          if (bad) throw new Error(`Edit ${i + 1}: ${bad}`);
+        });
+        const { edits, seq, sets } = await load();
+        const before = edits.filter((e) => e.set === name);
+        let n = seq;
+        const after = input.map(({ id, pattern, kind, payload, note }) => {
+          const old = before.find((e) => e.id === id && e.kind === kind);
+          const base = old ? { id: old.id, seq: old.seq, createdAt: old.createdAt } : { id: `e${++n}`, seq: n, createdAt: new Date().toISOString() };
+          return { ...base, pattern: pattern.trim(), kind, payload, set: name, ...(note?.trim() && { note: note.trim().slice(0, 200) }) };
+        });
+        const { overview: _, ...info } = sets[name] ?? {};
+        const nextInfo = { ...info, ...(overview?.trim() && { overview: overview.trim().slice(0, 1000) }) };
+        await storage.set({ edits: [...edits.filter((e) => e.set !== name), ...after], seq: n, sets: { ...sets, [name]: nextInfo } });
+        return { before, after, on: enabled(sets, name) };
       }),
     describe: (name, overview) =>
       serial(async () => {

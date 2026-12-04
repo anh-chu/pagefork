@@ -22,6 +22,30 @@ $('save').addEventListener('click', async () => {
   $('status').textContent = 'Saved';
 });
 
+// Live connection state, read from the toolbar badge background.js keeps (ON, OFF, AUTH, DUP, …).
+const CONN = {
+  ON: ['on', 'Connected'],
+  AUTH: ['bad', "The token doesn't match the bridge. Run npx pagefork token to see the right one."],
+  DUP: ['bad', 'Another browser is connected to this bridge.'],
+  OFF: ['', 'Not connected. Waiting for the bridge: it starts when your agent uses Pagefork.'],
+  '…': ['', 'Connecting…'],
+};
+async function loadConn() {
+  const { bridgeUrl, token } = await chrome.storage.local.get(['bridgeUrl', 'token']);
+  const [kind, text] = !bridgeUrl || !token ? ['', 'Not set up yet'] : CONN[await chrome.action.getBadgeText({})] ?? CONN.OFF;
+  $('conn').className = `conn ${kind}`;
+  $('conn').textContent = text;
+}
+loadConn();
+setInterval(loadConn, 1000);
+for (const b of document.querySelectorAll('button.copy')) {
+  b.onclick = async () => {
+    await navigator.clipboard.writeText(b.dataset.copy);
+    b.textContent = 'Copied';
+    setTimeout(() => (b.textContent = 'Copy'), 1500);
+  };
+}
+
 // ---- site access (optional host permissions)
 async function loadAccess() {
   const { origins = [] } = await chrome.permissions.getAll();
@@ -56,7 +80,10 @@ async function loadSets() {
     ...sets.map((s) =>
       el('tr', {}, [
         el('td', {}, [el('input', { type: 'checkbox', value: s.name, checked: false })]),
-        el('td', {}, [el('div', { textContent: s.name }), ...(s.overview ? [el('div', { className: 'muted', textContent: s.overview })] : [])]),
+        el('td', {}, [
+          el('a', { textContent: s.name, href: `editor.html?set=${encodeURIComponent(s.name)}`, target: '_blank' }),
+          ...(s.overview ? [el('div', { className: 'muted', textContent: s.overview })] : []),
+        ]),
         el('td', { textContent: String(s.count) }),
         el('td', { textContent: s.enabled ? 'On' : 'Off' }),
       ]),

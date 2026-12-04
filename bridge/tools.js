@@ -3,7 +3,7 @@ import { z } from 'zod';
 const tab = z.union([z.number().int(), z.string().min(1)]).describe('tabId, or URL substring / glob (* wildcard); must match exactly one tab');
 const persist = z.boolean().default(false).describe('also store the edit and reapply it on every matching navigation');
 const persistNoop = z.boolean().default(false).describe('accepted for uniformity; has no effect on this tool');
-const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit; default is the tab origin + path');
+const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit (* wildcard, e.g. https://*.example.com/* for every subdomain); default is the tab origin + path');
 const set = z.string().min(1).max(40).optional().describe('named set for a persisted edit (default "default"); saving into a set switches it on');
 const note = z.string().min(1).max(200).optional().describe('one line saying what this persisted edit does, shown in the extension popup');
 

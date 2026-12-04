@@ -11,6 +11,7 @@ Let your AI coding agent edit any website live in your own Chrome. Save the chan
 - **Edit any page** — HTML, CSS and JavaScript, from Claude Code, Cursor, Codex or any MCP client.
 - **Changes stick** — saved edits come back on every reload, even when your agent isn't running.
 - **Change sets** — group edits, switch each set on or off from the toolbar, several at once. Your agent writes an overview for each set.
+- **Edit by hand** — open any set in the built-in editor to change its code, notes and the pages it applies to (`https://*.example.com/*` covers every subdomain).
 - **Share** — export a set as a file; teammates preview the pages it touches before importing.
 - **Screenshots** — your agent can look at the page to check its work.
 - **Free and local** — no cloud, no account, no analytics. Open source (MIT).
@@ -83,6 +84,7 @@ Sharing: sets export to a JSON file (`pagefork/sets`, version 1) from the popup,
 - `tab` is a tabId, a URL substring, or a glob with `*`. Zero or several matches return an error listing candidates.
 - `set_html`, `add_css` and `run_js` take `persist` (default false), an optional `pattern` (URL glob; default: the tab's origin + path), `set` and `note`. Saved edits replay in creation order: CSS saved before any HTML/JS edit goes in at commit, the rest at DOMContentLoaded, and HTML edits again after load (for pages that hydrate).
 - A pattern without `?` also matches URLs with a query string. The hash is ignored.
+- `*` matches anything. In the host of a pattern with a path (`https://*.example.com/*`) it stays inside the host, so it matches `docs.example.com` but not `example.com`.
 
 ## Settings
 

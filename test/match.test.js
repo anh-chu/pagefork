@@ -51,3 +51,10 @@ test('patternCovers: equality, glob, star', () => {
   assert.equal(patternCovers('https://a.com/*', 'https://b.com/x'), false);
   assert.equal(patternCovers('https://a.com/x', 'https://a.com/x'), true);
 });
+
+test('* in the host matches subdomains, not the bare domain', () => {
+  assert.equal(urlMatches('https://*.example.com/*', 'https://docs.example.com/a'), true);
+  assert.equal(urlMatches('https://*.example.com/*', 'https://example.com/a'), false);
+  assert.equal(urlMatches('https://*example.com/*', 'https://example.com/a'), true);
+  assert.equal(urlMatches('https://*.example.com/*', 'https://evil.com/?x=.example.com/'), false);
+});
