@@ -56,6 +56,15 @@ your agent ──stdio──> pagefork mcp ──HTTP 127.0.0.1:8788──> page
 
 **Chrome on another computer.** The bridge listens on localhost only. To accept Chrome from your local network, set `PAGEFORK_HOST=0.0.0.0` (in your agent's MCP config, e.g. `claude mcp add pagefork -e PAGEFORK_HOST=0.0.0.0 -- npx -y pagefork mcp`) and use `ws://<this-computer-ip>:8787/ext` in the extension. The connection is plain `ws://`: use it on networks you trust, and don't forward the port on your router.
 
+**Several browsers.** A bridge serves one browser at a time. Give each other browser its own bridge with its own ports and data folder, and add it to your agent under its own name, so the agent picks a browser by tool name:
+
+```
+claude mcp add pagefork-mac -e PAGEFORK_PORT=8797 -e PAGEFORK_RPC_PORT=8798 -e PAGEFORK_DIR=$HOME/.pagefork-mac -e PAGEFORK_HOST=0.0.0.0 -- npx -y pagefork mcp
+PAGEFORK_DIR=$HOME/.pagefork-mac npx pagefork token
+```
+
+In that browser's extension, use `ws://<this-computer-ip>:8797/ext` and the token the second command prints.
+
 ## Privacy and permissions
 
 Pagefork sends page content (HTML, screenshots, script results) only to the bridge you run, and stores your sets in your browser. It has no server and collects nothing. See [store/privacy-policy.md](store/privacy-policy.md).

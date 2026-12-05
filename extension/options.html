@@ -58,6 +58,10 @@
   <summary>Chrome on another computer</summary>
   <p>The bridge only accepts this computer by default. Start it with <code>PAGEFORK_HOST=0.0.0.0</code>, for example <code>claude mcp add pagefork -e PAGEFORK_HOST=0.0.0.0 -- npx -y pagefork mcp</code>, and use <code>ws://&lt;that-computer-ip&gt;:8787/ext</code> as the bridge URL. The connection isn't encrypted: use it only on networks you trust.</p>
 </details>
+<details>
+  <summary>Several browsers</summary>
+  <p>A bridge serves one browser at a time. Give each other browser its own bridge, added to your agent under its own name, for example <code>claude mcp add pagefork-mac -e PAGEFORK_PORT=8797 -e PAGEFORK_RPC_PORT=8798 -e PAGEFORK_DIR=$HOME/.pagefork-mac -- npx -y pagefork mcp</code>. Use <code>ws://localhost:8797/ext</code> here and the token from <code>PAGEFORK_DIR=$HOME/.pagefork-mac npx pagefork token</code>.</p>
+</details>
 
 <h2 id="site-access">Site access</h2>
 <p id="accessStatus" class="muted"></p>
