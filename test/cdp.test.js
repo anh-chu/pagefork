@@ -174,3 +174,12 @@ test('sessions: another holder of the debugger gives a clear message and is not 
   assert.equal(attaches, 3, 'reused after the probe resolved: no re-attach');
   assert.equal(sent.at(-1), 'Y');
 });
+
+test('sessions: an attach that succeeds while another client holds the tab (Dia) is caught by the probe', async () => {
+  const dbg = {
+    attach: async () => {},
+    sendCommand: async (t) => { throw new Error(`Debugger is not attached to the tab with id: ${t.tabId}.`); },
+  };
+  const s = createSessions(dbg);
+  await assert.rejects(s.send(5), /^Error: another extension or DevTools is using the debugger on this tab$/);
+});

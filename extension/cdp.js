@@ -111,12 +111,13 @@ export function createSessions(dbg) {
     } catch (e) {
       // our own attach can outlive a service-worker restart; anything else is a real failure
       if (!/already attached/i.test(e.message)) throw e;
-      // another extension or DevTools holds the debugger when commands on it fail "not attached"
-      try {
-        await dbg.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '0', returnByValue: true });
-      } catch (probe) {
-        if (/not attached/i.test(probe.message)) throw new Error(DEBUGGER_BUSY_MSG);
-      }
+    }
+    // Another extension or DevTools holds the debugger when commands fail "not attached". Probe after every first
+    // attach: some browsers (Dia) let attach succeed while another client holds the tab.
+    try {
+      await dbg.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '0', returnByValue: true });
+    } catch (probe) {
+      if (/not attached/i.test(probe.message)) throw new Error(DEBUGGER_BUSY_MSG);
     }
     attached.add(tabId);
   }
