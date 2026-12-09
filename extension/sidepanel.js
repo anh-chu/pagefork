@@ -1,5 +1,6 @@
 import { BLOCKED_TEXT, accessText, cacheValid, clusters, componentSets, components, coverage, pageKind, savedFingerprints } from './lib/panel-view.js';
 import { originPattern } from './lib/access.js';
+import { icon } from './lib/icons.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, children = []) => {
@@ -8,7 +9,10 @@ const el = (tag, props = {}, children = []) => {
   return n;
 };
 const LEVEL = { replace: 'Replace', reshape: 'Reshape', restyle: 'Restyle' };
-const COLORS = { replaced: 'var(--on)', reshaped: 'var(--fg)', restyled: 'var(--muted)', original: 'var(--line)' };
+// One hue in steps: how far the redesign reaches, darkest first. Original is the empty track.
+const COLORS = { replaced: 'var(--fg)', reshaped: 'color-mix(in srgb, var(--fg) 55%, transparent)', restyled: 'color-mix(in srgb, var(--fg) 28%, transparent)', original: 'var(--bg-3)' };
+const GLYPH = { replace: 'replace', reshape: 'reshape', restyle: 'restyle' };
+const findLabel = (busy) => [icon('scan'), busy ? 'Finding components…' : 'Find components'];
 
 const win = await chrome.windows.getCurrent();
 // tabId/url: the tab shown. detect: { documentId, clusters } for its current document, or null.
@@ -130,6 +134,7 @@ function setView(view) {
 }
 async function find() {
   $('find').disabled = true;
+  $('find').replaceChildren(...findLabel(true));
   try {
     // The result belongs to the tab and document the scan started on, whatever the panel shows when it returns.
     const { tabId } = state;
@@ -146,6 +151,7 @@ async function find() {
     showError(e);
   }
   $('find').disabled = false;
+  $('find').replaceChildren(...findLabel(false));
 }
 async function useSet(on) {
   try {
@@ -170,6 +176,7 @@ function render() {
   const blocked = state.kind === 'blocked';
   const noAccess = state.kind === 'noAccess';
   $('notice').hidden = !(blocked || noAccess);
+  $('noticeIcon').replaceChildren(icon('lock'));
   if (blocked) $('noticeText').textContent = BLOCKED_TEXT;
   if (noAccess) {
     $('noticeText').textContent = accessText(state.url, false);
@@ -178,7 +185,7 @@ function render() {
     $('allowSite').onclick = () => chrome.permissions.request({ origins: [site] });
   }
   $('grant').hidden = !noAccess;
-  for (const id of ['head', 'coverage', 'list', 'detail', 'foot']) $(id).hidden = true;
+  for (const id of ['head', 'coverage', 'list', 'empty', 'detail', 'foot']) $(id).hidden = true;
   if (!ok) return;
 
   const sets = componentSets(state.inv.sets);
@@ -200,6 +207,7 @@ function render() {
   }
   $('foot').hidden = false;
   $('find').onclick = find;
+  if (!$('find').disabled) $('find').replaceChildren(...findLabel(false));
 
   if (state.sel) return renderDetail();
 
@@ -208,19 +216,25 @@ function render() {
   if (cov) {
     $('percent').textContent = `${cov.percent}%`;
     $('bar').replaceChildren(...['replaced', 'reshaped', 'restyled'].filter((k) => cov[k]).map((k) => el('i', { style: `width:${(cov[k] / cov.total) * 100}%;background:${COLORS[k]}` })));
-    $('legend').replaceChildren(...['replaced', 'reshaped', 'restyled', 'original'].map((k) => el('span', {}, [el('i', { style: `background:${COLORS[k]}` }), `${k[0].toUpperCase()}${k.slice(1)} ${cov[k]}`])));
+    // Only the kinds this page has, plus what is left as it was.
+    const kinds = ['replaced', 'reshaped', 'restyled'].filter((k) => cov[k]).concat('original');
+    $('legend').replaceChildren(...kinds.map((k) => el('span', {}, [el('i', { style: `background:${COLORS[k]}` }), `${k[0].toUpperCase()}${k.slice(1)}`, el('b', { textContent: String(cov[k]) })])));
   }
   const mine = rows.filter((r) => r.set === state.setName);
   const found = state.detect ? clusters(state.detect.clusters, stats(), savedFingerprints(state.inv.sets)) : [];
   $('list').hidden = !(mine.length || found.length);
+  $('empty').hidden = !$('list').hidden;
+  $('emptyIcon').replaceChildren(icon('detected'));
+  const group = (label, items) => el('div', { className: 'group' }, [el('div', { className: 'label' }, [el('span', { textContent: label }), el('span', { textContent: String(items.length) })]), el('div', { className: 'items' }, items)]);
   $('list').replaceChildren(
-    ...mine.map((r) => item(r.name, [LEVEL[r.level], r.variant].filter(Boolean).join(' · '), r.count, () => select({ type: 'c', row: r }), r.enabled ? '' : ' off')),
-    ...found.map((c) => item(c.name, 'Detected', c.count, () => select({ type: 'k', cluster: c }))),
+    ...(mine.length ? [group('Components', mine.map((r) => item(r.name, [LEVEL[r.level], r.variant].filter(Boolean).join(' · '), r.count, () => select({ type: 'c', row: r }), r.enabled ? '' : ' off', GLYPH[r.level])))] : []),
+    ...(found.length ? [group('Found on this page', found.map((c) => item(c.name, 'Not in a set', c.count, () => select({ type: 'k', cluster: c }), '', 'detected')))] : []),
   );
 }
 
-function item(name, sub, count, onclick, cls = '') {
+function item(name, sub, count, onclick, cls = '', glyph = 'detected') {
   const b = el('button', { className: `item${cls}`, onclick, title: name }, [
+    el('span', { className: `tile${glyph === 'detected' ? ' detected' : ''}` }, [icon(glyph)]),
     el('span', { className: 'main' }, [el('span', { className: 'name', textContent: name, title: name }), el('span', { className: 'sub', textContent: sub })]),
     el('span', { className: 'count', textContent: String(count) }),
   ]);
@@ -233,7 +247,10 @@ function renderDetail() {
   const isC = sel.type === 'c';
   const name = isC ? sel.row.name : sel.cluster.name;
   const count = isC ? sel.row.count : sel.cluster.count;
-  const nodes = [el('button', { className: 'link', textContent: '← Back', onclick: () => (back(), render()) }), el('h2', { textContent: name, title: name })];
+  const backBtn = el('button', { className: 'icon-btn', title: 'Back', onclick: () => (back(), render()) }, [icon('back')]);
+  backBtn.setAttribute('aria-label', 'Back');
+  const nodes = [el('div', { className: 'dhead' }, [backBtn, el('h2', { textContent: name, title: name }), el('span', { className: 'count', textContent: String(count) })])];
+  const props = [];
   if (isC) {
     const seg = el('div', { className: 'seg' }, ['before', 'after'].map((v) => {
       const b = el('button', { textContent: v === 'before' ? 'Before' : 'After', onclick: () => setView(v) });
@@ -247,19 +264,22 @@ function renderDetail() {
       const picker = el('select', { title: sel.row.variant ?? '' }, [...base, ...sel.row.variants.map((v) => el('option', { value: v, textContent: v, selected: v === sel.row.variant }))]);
       picker.setAttribute('aria-label', 'Variant');
       picker.onchange = () => pickVariant(sel.row, picker.value);
-      nodes.push(el('div', { className: 'field' }, [el('span', { textContent: 'Variant' }), picker]));
+      props.push(el('div', { className: 'field' }, [el('span', { textContent: 'Variant' }), picker]));
     }
-    nodes.push(el('div', { className: 'field' }, [el('span', { textContent: 'Level' }), el('span', { textContent: LEVEL[sel.row.level] })]));
+    props.push(el('div', { className: 'field' }, [el('span', { textContent: 'Level' }), el('span', { textContent: LEVEL[sel.row.level] })]));
+    props.push(el('div', { className: 'field' }, [el('span', { textContent: 'Set' }), el('span', { className: 'name', textContent: sel.row.set, title: sel.row.set })]));
   }
-  nodes.push(el('div', { className: 'field' }, [el('span', { textContent: 'Instances' }), el('span', { textContent: String(count) })]));
+  props.push(el('div', { className: 'field' }, [el('span', { textContent: 'On this page' }), el('span', { textContent: String(count) })]));
+  nodes.push(el('div', { className: 'props' }, props));
   if (!isC) {
-    const copy = el('button', { className: 'btn', textContent: 'Copy' });
+    const copy = el('button', { className: 'icon-btn', title: 'Copy fingerprint' }, [icon('copy')]);
+    copy.setAttribute('aria-label', 'Copy fingerprint');
     copy.onclick = async () => {
       await navigator.clipboard.writeText(sel.cluster.fingerprint);
-      copy.textContent = 'Copied';
-      setTimeout(() => (copy.textContent = 'Copy'), 1500);
+      copy.replaceChildren(icon('check'));
+      setTimeout(() => copy.replaceChildren(icon('copy')), 1500);
     };
-    nodes.push(el('div', { className: 'field' }, [el('span', { textContent: 'Fingerprint' }), el('div', { className: 'fpbox' }, [el('code', { className: 'fp', textContent: sel.cluster.fingerprint, title: sel.cluster.fingerprint }), copy])]));
+    nodes.push(el('div', { className: 'fpbox' }, [el('span', { className: 'label', textContent: 'Fingerprint' }), el('code', { className: 'fp', textContent: sel.cluster.fingerprint, title: sel.cluster.fingerprint }), copy]));
   }
   $('detail').hidden = false;
   $('detail').replaceChildren(...nodes);

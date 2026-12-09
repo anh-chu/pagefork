@@ -19,7 +19,7 @@ const shell = findShell();
 const skip = shell ? false : 'no Chromium headless shell found: set PAGEFORK_HEADLESS_SHELL to its executable';
 const EXT = new URL('../extension/', import.meta.url).pathname;
 const ART = new URL('./artifacts/', import.meta.url).pathname;
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const WIDE = 'W'.repeat(40);
 const FP = 'button|button|span,|inline-block|8px|16px|8px|16px|4px|4px|4px|4px|1px|1px|1px|1px|solid|solid|solid|solid|14px|600|rgb(0, 0, 255)|rgb(255, 255, 255)';
 
@@ -113,7 +113,7 @@ for (const scenario of Object.keys(SCENARIOS)) {
         if (scenario === 'rows') {
           await p.page.click('.item:first-child');
           await p.shot('component');
-          await p.page.click('text=Back');
+          await p.page.click('button[aria-label="Back"]');
           await p.page.click('.item:last-child');
           await p.shot('cluster');
         }
@@ -184,7 +184,7 @@ test('panel R1: rows post the outline; Before and After post the hold; Back post
   await p.page.click('text=Before');
   await p.page.click('text=After');
   await p.page.selectOption('select[aria-label="Variant"]', 'roomy');
-  await p.page.click('text=Back');
+  await p.page.click('button[aria-label="Back"]');
   const { posts, messages } = await p.log();
   assert.deepEqual(posts.filter((m) => m.hold !== undefined || m.outline !== undefined), [{ outline: { ids: ['e1'] } }, { hold: ['e1'] }, { hold: null }, { outline: null }]);
   assert.deepEqual(messages.find((m) => m.type === 'useVariant'), { type: 'useVariant', set: 'Calm', name: 'Card', variant: 'roomy', tabId: 1, url: 'https://a.com/' });
@@ -203,7 +203,7 @@ test('panel R1: Find components detects and caches the clusters for this documen
   await p.settle();
   await p.page.click('.item:has-text("Row")');
   assert.equal(await p.page.locator('.fp').innerText(), 'row|fp');
-  await p.page.click('text=Copy');
+  await p.page.click('button[aria-label="Copy fingerprint"]');
   assert.deepEqual((await p.log()).copied, ['row|fp']);
   assert.equal(await p.page.locator('.seg').count(), 0, 'a cluster has no Before/After');
 });

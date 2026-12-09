@@ -2,65 +2,77 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pagefork</title>
+<link rel="stylesheet" href="ui.css">
 <style>
-  :root { color-scheme: light dark; --fg: #1f2328; --muted: #656d76; --line: #d0d7de; --chip: #f2f4f7; --on: #ff2d75; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #e6edf3; --muted: #8d96a0; --line: #30363d; --chip: #21262d; } }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body { margin: 0; display: flex; flex-direction: column; font: 13px/1.45 system-ui, sans-serif; color: var(--fg); overflow-x: hidden; }
   [hidden] { display: none !important; }
-  header { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  select { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--chip); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
-  .switch { flex: none; position: relative; width: 36px; height: 20px; border-radius: 10px; border: 0; background: var(--line); cursor: pointer; padding: 0; }
-  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
-  .switch[aria-checked="true"] { background: var(--on); }
-  .switch[aria-checked="true"]::after { left: 18px; }
-  .btn { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; background: transparent; color: var(--fg); }
-  .btn.primary { background: var(--on); border-color: var(--on); color: #fff; font-weight: 600; }
-  button.link { border: 0; background: none; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; cursor: pointer; }
-  .muted { color: var(--muted); }
-  #notice { padding: 16px; }
-  #notice p { margin: 0 0 10px; }
-  #notice .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-  #coverage { flex: none; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  #coverage .top { display: flex; justify-content: space-between; font-weight: 600; }
-  .bar { display: flex; height: 6px; margin: 8px 0; border-radius: 3px; overflow: hidden; background: var(--line); }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
-  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
-  #list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 8px; }
-  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
-  .item:hover { background: var(--chip); }
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; overflow-x: hidden; }
+  header { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 14px 12px 12px; }
+  header select { flex: 1; }
+
+  /* centred states: no access, a page Chrome won't let us touch, nothing found yet */
+  .state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
+  .state .tile { width: 40px; height: 40px; border-radius: 12px; }
+  .state .tile svg.i { width: 20px; height: 20px; }
+  .state p { margin: 0; max-width: 260px; color: var(--fg-2); }
+  .state h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .state .buttons { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 240px; }
+
+  #coverage { flex: none; margin: 0 12px 4px; padding: 14px; border-radius: var(--radius); background: var(--bg-2); }
+  #coverage .top { display: flex; align-items: baseline; gap: 8px; }
+  #percent { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; line-height: 1; }
+  #coverage .top .label { margin-left: auto; }
+  .bar { display: flex; gap: 2px; height: 6px; margin: 12px 0 10px; border-radius: 3px; overflow: hidden; background: var(--bg-3); }
+  .bar i { display: block; height: 100%; }
+  .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px 16px; font-size: 12px; color: var(--fg-2); }
+  .legend span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .legend i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .legend b { margin-left: auto; font-weight: 500; color: var(--fg); }
+
+  #list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px 6px 12px; }
+  .group + .group { margin-top: 10px; }
+  .group > .label { display: flex; justify-content: space-between; padding: 8px 10px 4px; }
+  .item {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 9px;
+    background: none; text-align: left; cursor: pointer; transition: background .1s;
+  }
+  .item:hover { background: var(--bg-2); }
   .item .main { flex: 1; min-width: 0; }
   .name, .sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .name { font-weight: 600; }
-  .sub { font-size: 12px; color: var(--muted); }
-  .item.off .name { color: var(--muted); }
-  .count { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
-  #detail { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; }
-  #detail > .link { align-self: flex-start; }
-  #detail h2 { margin: 0; font-size: 15px; }
-  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .seg button { flex: 1; border: 0; padding: 6px 12px; font: inherit; color: var(--fg); background: none; cursor: pointer; }
-  .seg button[aria-pressed="true"] { background: var(--chip); font-weight: 600; }
-  .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .field > span:first-child { flex: none; color: var(--muted); }
-  .field > :last-child { min-width: 0; }
-  .field select { flex: none; max-width: 100%; }
-  .fp { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 11px/1.4 ui-monospace, monospace; }
-  .fpbox { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-width: 0; }
-  .fpbox .fp { max-width: 100%; }
-  footer { flex: none; padding: 12px 16px; border-top: 1px solid var(--line); }
-  #error { flex: none; padding: 8px 16px; color: #cf222e; }
+  .name { font-weight: 500; }
+  .sub { font-size: 12px; color: var(--fg-2); }
+  .item.off .name, .item.off .tile { opacity: .5; }
+  .count { flex: none; min-width: 24px; text-align: right; color: var(--fg-2); font-size: 12px; }
+
+  #detail { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 14px 16px 8px; display: flex; flex-direction: column; gap: 14px; }
+  .dhead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .dhead h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .dhead .count { font-size: 13px; }
+  #detail > :not(.dhead) { margin-left: 6px; }
+  .props { display: flex; flex-direction: column; }
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; border-top: 1px solid var(--line); }
+  .field:last-child { border-bottom: 1px solid var(--line); }
+  .field > span:first-child { flex: none; color: var(--fg-2); }
+  .field > :last-child { min-width: 0; font-weight: 500; }
+  .field select { max-width: 60%; }
+  .fpbox { position: relative; padding: 10px 40px 10px 12px; border-radius: var(--radius); background: var(--bg-2); }
+  .fpbox .label { display: block; margin-bottom: 4px; }
+  .fp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; font: 11px/1.5 var(--mono); color: var(--fg-2); }
+  .fpbox .icon-btn { position: absolute; top: 6px; right: 6px; }
+
+  footer { flex: none; padding: 12px; }
+  #error { flex: none; }
 </style>
 <header id="head" hidden><select id="setPicker" aria-label="Design system"></select><button id="setSwitch" class="switch" role="switch" aria-checked="false" aria-label="Set on"></button></header>
-<div id="notice" hidden><p id="noticeText"></p><div class="buttons" id="grant"><button id="allowAll" class="btn primary">Allow on all sites</button><button id="allowSite" class="btn">Only this site</button></div></div>
+<div id="notice" class="state" hidden><span class="tile" id="noticeIcon"></span><p id="noticeText"></p><div class="buttons" id="grant"><button id="allowAll" class="btn primary block">Allow on all sites</button><button id="allowSite" class="btn block">Only this site</button></div></div>
 <section id="coverage" hidden>
-  <div class="top"><span>This page</span><span id="percent"></span></div>
+  <div class="top"><span id="percent"></span><span class="label">Redesigned</span></div>
   <div class="bar" id="bar"></div>
   <div class="legend" id="legend"></div>
 </section>
 <div id="list" hidden></div>
+<div id="empty" class="state" hidden><span class="tile detected" id="emptyIcon"></span><h3>No components yet</h3></div>
 <section id="detail" hidden></section>
 <div id="error" hidden></div>
-<footer id="foot" hidden><button id="find" class="btn">Find components</button></footer>
+<footer id="foot" hidden><button id="find" class="btn primary block">Find components</button></footer>
 <script type="module" src="sidepanel.js"></script>
