@@ -89,7 +89,7 @@ export const TOOLS = [
     description:
       'Group the visible elements of the page into likely components by structural fingerprint (tag, role, child tag shape, key computed styles; never class names or text), with no debugger. ' +
       'Heaviest first (background, border, radius, shadow, outline, own text), then largest; weightless wrappers (no role, not interactive) and anything inside an svg are left out. ' +
-      'Each cluster has id (stable across re-renders), a name (from a stable component class, else the ARIA role, else the tag), count, weight, fingerprint, a selector that matches exactly its members (or null; it may use stable class names), sampleHtml and the first member\'s rect. Pass a fingerprint to set_component to mark exactly the members.',
+      'Each cluster has id (stable across re-renders), a name (from a stable component class, else the ARIA role, else the tag), count, weight, fingerprint, a selector that matches exactly its members (or null; it may use stable class names and be scoped to a stable ancestor, id or landmark), sampleHtml and a representative member\'s rect (shown, in main, with text, in view first). Pass a fingerprint to set_component to mark exactly the members.',
     shape: {
       tab,
       minCount: z.number().int().min(2).default(3).describe('fewest instances for a cluster to be reported'),

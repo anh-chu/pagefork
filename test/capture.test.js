@@ -3,7 +3,7 @@
 // the newest ~/.cache/ms-playwright/chromium_headless_shell-*.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -200,4 +200,69 @@ test('an instance in the window but clipped by an overflow ancestor is scrolled 
   assert.equal(await p.page.evaluate(() => document.getElementById('sc').scrollTop), 0);
   assert.deepEqual(await p.pixel(shotA), [255, 0, 0]);
   assert.deepEqual(await p.pixel(shotB), [255, 0, 0]);
+});
+
+// ---- representative sample (PER-18): captureAfter picks through the same helper detect uses
+const EXEC = readFileSync(new URL('./fixtures/exec-grid.html', import.meta.url), 'utf8');
+const rectOf = (page, sel) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }, sel);
+const same = (a, b) => ['x', 'y', 'width', 'height'].every((k) => Math.abs(a[k] - b[k]) < 1);
+
+test('R3: with a rule covering the sidebar and the grid avatars, captureAfter samples a grid avatar and the cycle leaves the page alone', { skip }, async (t) => {
+  const p = await open(t, EXEC);
+  await p.run({ sync: [{ id: 'e1', name: 'av', selector: '.MuiAvatar-root', level: 'restyle' }] });
+  await p.frames();
+  const before = await p.snap();
+  const { a, b } = await p.cycle('e1');
+  assert.equal(a.count, 6);
+  assert.ok(same(a.rect, await rectOf(p.page, 'main .MuiAvatar-root')), JSON.stringify(a.rect));
+  assert.ok(b.original.includes('MuiAvatar-root') && !b.original.includes('side-avatar'));
+  await p.frames();
+  assert.deepEqual(await p.snap(), before);
+});
+
+test('R1: captureAfter picks by shown, main, text, sized svg, viewport, then document order', { skip }, async (t) => {
+  const m = (body = 'x', tag = 'div') => `<${tag} class="m">${body}</${tag}>`;
+  const pick = async (inner, rule = {}) => {
+    const p = await open(t, `<style>body{margin:0}.m{display:block;height:20px;width:40px}svg{width:8px;height:8px}</style>${inner}`);
+    await p.run({ sync: [{ id: 'e1', name: 'm', selector: '.m', level: 'restyle', ...rule }] });
+    await p.frames();
+    const a = await p.run({ captureAfter: { id: 'e1' } });
+    await p.run({ captureEnd: true });
+    return Math.round(a.rect.y / 20); // the member's index when they are stacked
+  };
+  assert.equal(await pick(`${m()}<main>${m()}</main>${m()}`), 1, 'main beats an earlier plain div');
+  for (const open of ['<nav>', '<aside>', '<header>', '<footer>', '<div role="navigation">', '<div role="banner">', '<div role="contentinfo">', '<div role="complementary">']) {
+    const close = open.startsWith('<div') ? '</div>' : open.replace('<', '</');
+    assert.equal(await pick(`${open}${m()}${close}${m()}${m()}`), 1, `plain beats ${open}`);
+  }
+  assert.equal(await pick(`<nav>${m()}${m()}</nav>`), 0, 'all in landmarks: document order');
+  assert.equal(await pick(`${m('')}${m('<svg viewBox="0 0 1 1"></svg>')}${m('<b>t</b>')}`), 2, 'text beats an earlier sized svg beats an earlier empty one');
+  assert.equal(await pick(`${m('')}${m('<svg style="width:0;height:0" viewBox="0 0 1 1"></svg>')}${m('<svg viewBox="0 0 1 1"></svg>')}`), 2, 'a zero-size svg counts as empty');
+  assert.equal(await pick(`${m(' ')}${m('​‌‍⁠')}${m('<i> </i>')}${m('real')}`), 3, 'nbsp and zero-width characters are not text');
+  assert.equal(await pick(`${m()}${m()}${m()}`), 0, 'ties: document order');
+  assert.equal(await pick(`${m()}${m()}`, { selector: '.nothing-else, .m' }), 0);
+  // (a): a restyle rule hides the main instance (which has text); the shown sidebar one is picked. All hidden: the first, no throw.
+  const hidden = async (css) => {
+    const p = await open(t, `<style>body{margin:0}.m{display:block;height:20px;width:40px}${css}</style><div class="side">${m()}</div><main>${m('t')}</main>`);
+    await p.run({ sync: [{ id: 'e1', name: 'm', selector: '.m', level: 'restyle' }] });
+    await p.frames();
+    const r = await p.run({ captureAfter: { id: 'e1' } });
+    return [r.count, r.rect && Math.round(r.rect.y / 20)];
+  };
+  assert.deepEqual(await hidden('main [data-pagefork-c]{display:none}'), [2, 0], 'the shown sidebar instance beats the hidden main one');
+  assert.equal((await hidden('[data-pagefork-c]{display:none}'))[0], 2, 'every instance hidden: still a result');
+});
+
+test('R1(d): a below-fold member loses to an in-view one; same pick across runs and the scroll comes back', { skip }, async (t) => {
+  const p = await open(t, `<style>body{margin:0;height:2000px}.m{position:absolute;left:0;height:20px;width:40px}</style><div class="m" style="top:900px">a</div><div class="m" style="top:100px">b</div>`);
+  await p.run({ sync: [{ id: 'e1', name: 'm', selector: '.m', level: 'restyle' }] });
+  await p.frames();
+  const y0 = await p.page.evaluate(() => scrollY);
+  const first = await p.run({ captureAfter: { id: 'e1' } });
+  await p.run({ captureEnd: true });
+  const second = await p.run({ captureAfter: { id: 'e1' } });
+  await p.run({ captureEnd: true });
+  assert.equal(Math.round(first.rect.y), 100);
+  assert.deepEqual(first.rect, second.rect);
+  assert.equal(await p.page.evaluate(() => scrollY), y0);
 });

@@ -1269,3 +1269,89 @@ test('detect output is identical with component css on marked members and with t
   const after = (await detectAll(p)).clusters.map((c) => [c.id, c.count, c.weight, c.name]);
   assert.deepEqual(after, before);
 });
+
+// ---- representative samples and scoped selectors (R1, R2 of PER-18)
+const EXEC = readFileSync(new URL('./fixtures/exec-grid.html', import.meta.url), 'utf8');
+const dt = (k) => `[data-t="${k}"]`;
+const matches = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => e.dataset.t), sel);
+
+for (const [label, harness] of [['page world', (t) => open(t, EXEC)], ['isolated world', (t) => iso(t, EXEC)]]) {
+  test(`R3: scoped grid-avatar selector and labelled header sample on the executions fixture (${label})`, { skip }, async (t) => {
+    const p = await harness(t);
+    const r = await p.run({ detect: { minCount: 3 } });
+    const av = r.clusters.find((c) => kindOf(c) === 'grid-avatar');
+    assert.equal(av.count, 5);
+    assert.ok(av.selector, 'a selector is found');
+    assert.match(av.selector, /MuiDataGrid|main/);
+    assert.deepEqual(await matches(p.page, av.selector), Array(5).fill('grid-avatar'));
+    const side = r.clusters.find((c) => c.sampleHtml.includes('side-avatar'));
+    assert.equal(side, undefined, 'the sidebar avatar is not a cluster of its own below minCount');
+    const hd = r.clusters.find((c) => c.fingerprint.startsWith('div|') && c.sampleHtml.includes('columnheader'));
+    assert.equal(hd.count, 5, 'sidebar header + checkbox + three labelled');
+    assert.ok(await p.page.evaluate(() => document.querySelector('[data-t="check-header"]').closest('main') !== null));
+    assert.match(hd.sampleHtml, /Name/);
+    assert.ok(!hd.sampleHtml.includes('check-header') && !hd.sampleHtml.includes('Menu'));
+    const cell = await p.page.evaluate(() => { const b = document.querySelector('[data-t="name-header"]').getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) }; });
+    assert.deepEqual(hd.rect, cell);
+  });
+}
+
+test('R1(d): in-view beats an earlier below-fold member, stable across runs; detect is repeatable', { skip }, async (t) => {
+  const html = `<!doctype html><style>body{margin:0}.m{display:block;width:40px;height:20px;background:rgb(9,9,9)}</style><div style="height:20px"></div>` +
+    `<div class="m" data-t="top">x</div><div style="height:2000px"></div><div class="m" data-t="low">x</div><div class="m" data-t="low2">x</div>`;
+  const p = await open(t, html);
+  await p.page.setViewportSize({ width: 400, height: 300 });
+  const pick = async () => (await p.run({ detect: { minCount: 3 } })).clusters[0];
+  const a = await pick();
+  assert.match(a.sampleHtml, /top/);
+  assert.deepEqual(await pick(), a);
+  await p.page.evaluate(() => window.scrollTo(0, 1950));
+  const b = await pick();
+  assert.match(b.sampleHtml, /low"/);
+  assert.deepEqual(await pick(), b);
+});
+
+test('R2: scoped selectors: nearest stable scope; negatives; 6-ancestor limit; hash-like ids and synced rules', { skip }, async (t) => {
+  const kids = () => Array.from({ length: 3 }, () => '<div class="Lib-root">k</div>').join('');
+  const odd = '<div class="Lib-root" style="padding:9px;background:rgb(1,2,3)">x</div>';
+  // the same wrapper shape around the members and around the odd one, so no tag path is exact; only the scope differs
+  const wrap = (open, n, inner) => `${open}${'<div>'.repeat(n)}${inner}${'</div>'.repeat(n)}${open.replace(/<(\w+).*/, '</$1>')}`;
+  const page = async (scope, n = 2, outer = '') => {
+    const p = await open(t, `<!doctype html>${wrap(`<section ${outer}>`, n, odd)}${wrap(`<${scope.tag ?? 'section'} ${scope.attrs ?? ''}>`, n, kids())}`);
+    return { p, sel: (await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.count === 3)?.selector };
+  };
+  assert.equal((await page({ attrs: 'class="Grid-wrap"' })).sel, '.Grid-wrap div.Lib-root');
+  assert.equal((await page({ attrs: 'id="grid"' })).sel, '#grid div.Lib-root');
+  assert.equal((await page({ tag: 'main' })).sel, 'main div.Lib-root');
+  assert.equal((await page({ attrs: 'role="main"' })).sel, '[role="main"] div.Lib-root');
+  assert.equal((await page({})).sel, null, 'no id, class or landmark on the ancestors');
+  for (const id of [':r5:', 'mui-12345', 'css-1a2b3c']) assert.equal((await page({ attrs: `id="${id}"` })).sel, null, id);
+  // depth: the scope is the common ancestor's 6th ancestor, or its 7th
+  const deep = async (n) => {
+    const inner = `<div class="Grid-wrap">${'<div>'.repeat(n)}${kids()}${'</div>'.repeat(n)}</div>`;
+    const p = await open(t, `<!doctype html><section class="Other">${'<div>'.repeat(n)}${odd}${'</div>'.repeat(n)}</section>${inner}`);
+    return (await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.count === 3)?.selector;
+  };
+  // n wrappers: common ancestor is the innermost wrapper, the scope sits n ancestors up
+  assert.equal(await deep(5), '.Grid-wrap div.Lib-root', 'scope 5 above the common ancestor');
+  assert.equal(await deep(6), '.Grid-wrap div.Lib-root', 'scope 6 above the common ancestor');
+  assert.equal(await deep(7), null, 'scope 7 above the common ancestor');
+  // synced replace rule: replacements and hidden originals also match the scoped selector, so it is not exact
+  const { p } = await page({ attrs: 'class="Grid-wrap"' });
+  const fp = (await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.count === 3).fingerprint;
+  await p.run({ sync: [{ id: 'e1', name: 'x', fingerprint: fp, level: 'replace', template: '<div class="Lib-root">{{text}}</div>' }] });
+  await p.frames();
+  assert.equal((await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.count === 3)?.selector ?? null, null);
+});
+
+test('R4 timing: scoped tries stay cheap on 9k elements and 100 span kinds', { skip }, async (t) => {
+  const kinds = Array.from({ length: 100 }, (_, k) => `<span style="display:inline-block;width:12px;height:9px;padding:${k % 20}px;background:rgb(${k},${k * 2 % 256},9)">t</span>`);
+  const wrap = (s) => `<div class="a1 b2 c3 d4"><div class="a1 b2 c3 d4"><div class="a1 b2 c3 d4">${s}</div></div></div>`;
+  const rows = Array.from({ length: 30 }, () => wrap(kinds.map((k) => k.repeat(1)).join('') + kinds.join(''))).join('');
+  const p = await open(t, `<!doctype html><body>${rows}</body>`);
+  const t0 = Date.now();
+  const r = await p.run({ detect: { minCount: 3, limit: 100 } });
+  const ms = Date.now() - t0;
+  console.log(`# scoped timing: ${r.clusters.length} clusters in ${ms} ms`);
+  assert.ok(ms < 1500, `${ms} ms`);
+});
