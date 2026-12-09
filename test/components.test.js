@@ -954,3 +954,54 @@ test('set editor: a fingerprint row shows it read-only, has no selector input, s
   await page.waitForFunction(() => window.sent.filter((m) => m.type === 'saveSet').length === 2);
   assert.deepEqual((await page.evaluate(() => window.sent.filter((m) => m.type === 'saveSet')[1])).edits[0].payload, { ...payload, css: 'a{}' });
 });
+
+// ---- slice 3 review blockers: our own nodes and marks must not leak into what detect reports or fingerprints match
+const FOUR = '<!doctype html><div id="g"><button>a</button><button>b</button><button>c</button><button>d</button></div>';
+const SECTIONS = `<!doctype html><style>section > :last-child{color:rgb(255,0,0)}</style>${'<section><button>go</button></section>'.repeat(3)}`;
+const replaceFirst = { id: 'sel', name: 'sel', selector: '#g > button:first-child', level: 'replace', template: '<button class="rep">{{text}}</button>' };
+
+test('R2 blocker 1: a derived selector matches exactly the members, replacements and hidden originals included in the check', { skip }, async (t) => {
+  const p = await iso(t, FOUR);
+  await p.run({ sync: [replaceFirst] });
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  assert.equal(c.count, 3);
+  if (c.selector) assert.equal(await p.page.evaluate((s) => document.querySelectorAll(s).length, c.selector), 3);
+});
+
+test('R3 blocker 2: applying a fingerprint never takes over a hidden original; its replacement stays and the count equals detect', { skip }, async (t) => {
+  const p = await iso(t, FOUR);
+  await p.run({ sync: [replaceFirst] });
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  assert.equal((await p.run({ checkFingerprint: c.fingerprint })).count, c.count);
+  const fp = { id: 'fp', name: 'fp', fingerprint: c.fingerprint, level: 'replace', template: '<button class="rep2">{{text}}</button>' };
+  await p.run({ sync: [replaceFirst, fp] });
+  await p.frames(2);
+  const s = await p.page.evaluate(() => ({ reps: document.querySelectorAll('.rep').length, fp: document.querySelectorAll('[data-pagefork-c="fp"]').length, sel: document.querySelectorAll('[data-pagefork-c="sel"]').length }));
+  assert.deepEqual(s, { reps: 1, fp: 3, sel: 1 });
+  // a third rule changes the rule list; the fingerprint rule's members stay matched and replaced
+  await p.run({ sync: [replaceFirst, fp, { id: 'o', name: 'o', fingerprint: 'em|||x' }] });
+  await p.frames(2);
+  assert.deepEqual(await p.page.evaluate(() => [document.querySelectorAll('.rep').length, document.querySelectorAll('.rep2').length]), [1, 3]);
+});
+
+test('R3 blocker 3: a stale replacement does not leave a re-rendered original unmatched', { skip }, async (t) => {
+  const p = await iso(t, SECTIONS);
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  assert.equal(c.count, 3);
+  await p.run({ sync: [fpRule(c.fingerprint, { level: 'replace', template: '<span>replacement</span>' })] });
+  await p.frames(2);
+  await p.page.evaluate(() => { const b = document.querySelector('section button'); b.replaceWith(document.createElement('button')); document.querySelector('section button').textContent = 'go'; });
+  await p.page.waitForTimeout(400);
+  assert.deepEqual(await p.page.evaluate(() => ({ reps: document.querySelectorAll('[data-pagefork-r]').length, unmarked: document.querySelectorAll('button:not([data-pagefork-c])').length })), { reps: 3, unmarked: 0 });
+});
+
+test('R2 blocker 4: elements a Pagefork restyle rule hides now are not reported, and no rect is 0x0', { skip }, async (t) => {
+  const p = await iso(t, '<!doctype html><div><button>a</button><button>b</button><button>c</button></div><style>[data-pagefork-c="hide"]{display:none}</style>');
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  await p.run({ sync: [fpRule(c.fingerprint, { name: 'hide' })] });
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => [...document.querySelectorAll('button')].some((b) => b.offsetWidth)), false);
+  const r = await p.run({ detect: { minCount: 3 } });
+  assert.equal(kind(r, 'button'), undefined);
+  assert.ok(r.clusters.every((x) => x.rect.width && x.rect.height));
+});

@@ -114,7 +114,7 @@ export function pageforkComponents(msg) {
   };
   const withTag = (tag) => [...document.getElementsByTagName(tag)].filter((e) => !e.closest(OURS));
   const byFingerprint = (f) => {
-    const read = readFingerprints(withTag(tagOf(f)));
+    const read = readFingerprints(withTag(tagOf(f)).filter((e) => !e.hasAttribute(HID))); // a hidden original belongs to its replacement's rule
     return [...read].filter(([, v]) => v === f).map(([e]) => e);
   };
   // Takes back the records our own churn queued, unless the page made one as well (then a pass is due).
@@ -130,6 +130,12 @@ export function pageforkComponents(msg) {
     if (!document.body) return { clusters: [] };
     const els = [...document.body.querySelectorAll('*')].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`));
     const read = readFingerprints(els);
+    // Fingerprints are read with our marks off; what the page shows now (a restyle rule may hide a member) decides what is reported.
+    for (const [e, f] of read) {
+      if (f === null) continue;
+      const r = e.getBoundingClientRect();
+      if (!e.checkVisibility({ visibilityProperty: true }) || !r.width || !r.height) read.set(e, null);
+    }
     const groups = new Map();
     for (const [e, f] of read) {
       if (f === null) continue;
@@ -142,7 +148,7 @@ export function pageforkComponents(msg) {
     const exact = (sel, members) => {
       let hit;
       try {
-        hit = [...document.querySelectorAll(sel)].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`));
+        hit = [...document.querySelectorAll(sel)]; // unfiltered: a selector that also reaches our replacements or hidden originals is not exact
       } catch {
         return false;
       }
@@ -339,16 +345,26 @@ export function pageforkComponents(msg) {
     // Fingerprint rules: elements that matched before stay matched without a read; only new or re-rendered ones are read.
     // ponytail: membership is sticky, so an element whose real style changes (hover, focus, an animation) stays matched
     // until it is replaced, and the page cannot flash a replaced original back. Upgrade path: re-read on class/style mutations.
+    const heldBack = [];
+    let unmatched = 0;
     const fps = [...new Set(rules.filter((r) => r.fingerprint !== undefined).map((r) => r.fingerprint))];
     const fpFound = new Map(fps.map((f) => [f, []]));
     if (fps.length) {
       const tags = new Set(fps.map(tagOf));
       const cands = [...tags].flatMap(withTag);
       const known = (el) => fps.some((f) => S.fpm.get(f)?.has(el));
-      const fresh = cands.filter((el) => !known(el));
+      // An original hidden by another rule is that rule's: it is not taken over unless this fingerprint's own rule holds it
+      // (known, or paired with a replacement of that rule's name, as after a newer world took over).
+      const names = new Set(rules.filter((r) => r.fingerprint !== undefined).map((r) => r.name));
+      const theirs = (el) => el.hasAttribute(HID) && !known(el) && !names.has(el.nextElementSibling?.getAttribute(REP));
+      for (const el of cands) if (theirs(el)) heldBack.push(el);
+      const fresh = cands.filter((el) => !known(el) && !theirs(el));
       if (fresh.length) {
         for (const [el, v] of readFingerprints(fresh)) {
-          if (v === null || !fpFound.has(v)) continue;
+          if (v === null || !fpFound.has(v)) {
+            unmatched += 1;
+            continue;
+          }
           if (!S.fpm.has(v)) S.fpm.set(v, new WeakSet());
           S.fpm.get(v).add(el);
         }
@@ -409,7 +425,11 @@ export function pageforkComponents(msg) {
         hidden.add(el);
       }
     }
-    for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) n.remove();
+    let removed = false;
+    for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) {
+      n.remove();
+      removed = true;
+    }
     for (const el of document.querySelectorAll(`[${HID}]`)) if (!hidden.has(el)) unhideEl(el);
     // An original the page detached is out of the document sweep above but stays ours to unhide when it comes back.
     for (const el of S.hid) {
@@ -431,10 +451,13 @@ export function pageforkComponents(msg) {
       if (r.attributeName === RT) return t === html && t.getAttribute(RT) === String(S.gen);
       return false;
     };
+    // A fresh element read while a stale replacement sat beside it (a :last-child rule, say) may have been misread, and one
+    // held back for another rule's hiding may have been released above: read them once more. Bounded: the next pass has neither.
+    const again = (removed && unmatched > 0) || heldBack.some((e) => !e.hasAttribute(HID));
     const foreign = S.observer ? S.observer.takeRecords().some((r) => !ours(r)) : false;
     S.passes += 1;
     S.skipped = skipped;
-    if (foreign) schedule();
+    if (foreign || again) schedule();
     return want.size;
   };
   // At most one pass per frame; the timer covers hidden tabs, where requestAnimationFrame pauses.
@@ -466,8 +489,9 @@ export function pageforkComponents(msg) {
   if (msg.live) S.live.push({ id: `live:${(S.n += 1)}`, ...msg.live });
   const fpKey = JSON.stringify([...S.saved, ...S.live].map((r) => [r.id, r.fingerprint ?? null]));
   if (fpKey !== S.fpKey) {
-    S.fpKey = fpKey; // the rule list changed: what matched before is read afresh
-    S.fpm = new Map();
+    S.fpKey = fpKey; // the rule list changed: a fingerprint no rule wants any more is forgotten; the others keep their members
+    const wanted = new Set([...S.saved, ...S.live].map((r) => r.fingerprint));
+    for (const f of S.fpm.keys()) if (!wanted.has(f)) S.fpm.delete(f);
   }
   stamp();
   if (!S.saved.length && !S.live.length) {
