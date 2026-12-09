@@ -27,6 +27,7 @@ const shell = findShell();
 const skip = shell ? false : 'no Chromium headless shell found: set PAGEFORK_HEADLESS_SHELL to its executable';
 const FIXTURE = readFileSync(new URL('./fixtures/components.html', import.meta.url), 'utf8');
 const SSR = `<!doctype html><ul id="app">${'<li><button class="x">Buy</button></li>'.repeat(1000)}</ul><style>[data-pagefork-c="btn"]{color:rgb(255,0,0)}</style>`;
+const REPLACE = readFileSync(new URL('./fixtures/replace.html', import.meta.url), 'utf8');
 const BTN = { id: 'e1', name: 'btn', selector: '#app > li > button' };
 
 let browser;
@@ -225,4 +226,345 @@ test('set editor: a component row opens with its selector and saves unchanged (r
   await page.waitForFunction(() => document.getElementById('status').textContent === 'Saved.');
   const saved = await page.evaluate(() => window.sent.find((m) => m.type === 'saveSet'));
   assert.deepEqual(saved.edits[0].payload, payload);
+});
+
+// ---- slice 2: reshape and replace. These run in a CDP isolated world, the same kind of world chrome.scripting uses.
+const SEL = '#app > li > button';
+const REP = { id: 'e1', name: 'btn', selector: SEL, level: 'replace', template: '<button class="rep">{{text}}</button>' };
+const SHAPE = (position) => ({ id: 'e1', name: 'btn', selector: SEL, level: 'reshape', position, template: '<i class="ins">+</i>' });
+
+async function iso(t, html = REPLACE, headers = {}) {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('http://fixture.test/**', (r) => r.fulfill({ contentType: 'text/html', body: html, headers }));
+  await page.goto('http://fixture.test/');
+  const cdp = await page.context().newCDPSession(page);
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  let worlds = 0;
+  const world = async () => {
+    const { executionContextId } = await cdp.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: `w${(worlds += 1)}` });
+    const ev = async (expression) => {
+      const r = await cdp.send('Runtime.evaluate', { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    };
+    return { ev, run: (msg) => ev(`(${pageforkComponents})(${JSON.stringify(msg)})`), passes: () => ev('globalThis.__pageforkComponents?.passes ?? -1'), has: () => ev('Boolean(globalThis.__pageforkComponents)') };
+  };
+  const w = await world();
+  return {
+    page, world, ...w,
+    frames: (n = 2) => page.evaluate(async (k) => { for (let i = 0; i < k; i++) await new Promise((r) => requestAnimationFrame(r)); }, n),
+    state: () => page.evaluate(() => {
+      const reps = [...document.querySelectorAll('[data-pagefork-r]')];
+      return {
+        reps: reps.length,
+        ins: document.querySelectorAll('[data-pagefork-i]').length,
+        hidden: document.querySelectorAll('[data-pagefork-hidden]').length,
+        orig: document.querySelectorAll('#app > li > button:not([data-pagefork-r])').length,
+        paired: reps.every((r) => r.previousElementSibling?.hasAttribute('data-pagefork-hidden')),
+        shown: [...document.querySelectorAll('#app > li > button:not([data-pagefork-r])')].filter((b) => getComputedStyle(b).display !== 'none').length,
+      };
+    }),
+  };
+}
+const settled = (p, n) => p.frames(2).then(() => p.state()).then((s) => (assert.deepEqual([s.reps, s.hidden, s.orig, s.paired], [n, n, n, true]), s));
+
+test('R1: replace and reshape apply to every match in the same task: 0, 1 and 1000', { skip }, async (t) => {
+  const p = await iso(t);
+  for (const [selector, n] of [['#app > li > nothing', 0], ['#app > li:first-child > button', 1], [SEL, 1000]]) {
+    const r = await p.ev(`(() => { const out = (${pageforkComponents})(${JSON.stringify({ sync: [{ ...REP, selector }] })}); return [out.count, document.querySelectorAll('[data-pagefork-r]').length, document.querySelectorAll('[data-pagefork-hidden]').length]; })()`);
+    assert.deepEqual(r, [n, n, n], `replace ${selector}`);
+    const paired = await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-r]')].every((x) => x.previousElementSibling.hasAttribute('data-pagefork-hidden')));
+    assert.ok(paired);
+  }
+  for (const [selector, n] of [['#app > li > nothing', 0], ['#app > li:first-child > button', 1], [SEL, 1000]]) {
+    const r = await p.ev(`(() => { const out = (${pageforkComponents})(${JSON.stringify({ sync: [{ ...SHAPE('after'), selector }] })}); return [out.count, document.querySelectorAll('[data-pagefork-i]').length, document.querySelectorAll('[data-pagefork-r],[data-pagefork-hidden]').length]; })()`);
+    assert.deepEqual(r, [n, n, 0], `reshape ${selector}`);
+  }
+});
+
+test('R1: replace holds through removal, innerHTML replacement, appended nodes, attribute churn and reordering', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(20));
+  await p.run({ sync: [REP] });
+  await settled(p, 20);
+  await p.page.evaluate(() => { const li = document.querySelector('#app > li'); const next = li.nextSibling; li.remove(); next.before(li); });
+  await settled(p, 20);
+  await p.page.evaluate(() => window.render(20));
+  await settled(p, 20);
+  await p.page.evaluate(() => document.getElementById('app').insertAdjacentHTML('beforeend', '<li><button>New</button></li>'));
+  await settled(p, 21);
+  await p.page.evaluate(() => document.querySelector('#app > li > button').removeAttribute('data-pagefork-hidden'));
+  await settled(p, 21);
+  await p.page.evaluate(() => { document.querySelector('#app > li > button').style.display = 'block'; });
+  await settled(p, 21);
+  await p.page.evaluate(() => { const app = document.getElementById('app'); app.append(...[...app.children].reverse()); });
+  await settled(p, 21);
+  await p.page.evaluate(() => document.querySelector('#app > li > button:not([data-pagefork-r])').remove()); // the page removes only the original
+  await settled(p, 20);
+  await p.page.evaluate(() => document.querySelector('#app > li:has(button)').remove());
+  await settled(p, 19);
+});
+
+test('R1: reshape inserts once per match at every position and never moves the original', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => { window.render(5); window.held = [...document.querySelectorAll('#app > li > button')]; window.heldParents = window.held.map((b) => b.parentElement); });
+  for (const [pos, at] of [['before', 'previousElementSibling'], ['after', 'nextElementSibling'], ['prepend', 'firstElementChild'], ['append', 'lastElementChild']]) {
+    await p.run({ sync: [SHAPE(pos)] });
+    const r = await p.page.evaluate((a) => ({ ins: document.querySelectorAll('[data-pagefork-i]').length, at: window.held.every((b) => b[a]?.hasAttribute('data-pagefork-i')), same: window.held.every((b, i) => b.isConnected && b.parentElement === window.heldParents[i]) }), at);
+    assert.deepEqual(r, { ins: 5, at: true, same: true }, pos);
+  }
+  await p.page.evaluate(() => { window.held[0].innerHTML = 'wiped'; });
+  await p.frames(3);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-i]').length), 5);
+  assert.equal(await p.page.evaluate(() => window.held[0].querySelectorAll('[data-pagefork-i]').length), 1);
+});
+
+test('R1: inserted nodes never loop the observer: 10 sync re-renders is 1 pass, idle is 0, a page stripping the marker is bounded', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.run({ sync: [REP] });
+  await p.frames(3);
+  const base = await p.passes();
+  await p.page.evaluate(() => { for (let i = 0; i < 10; i++) window.render(1000); });
+  await p.frames(3);
+  assert.equal((await p.passes()) - base, 1);
+  await settled(p, 1000);
+  const settledPasses = await p.passes();
+  await p.page.waitForTimeout(500);
+  assert.equal(await p.passes(), settledPasses, 'idle: no passes');
+  const r = await p.page.evaluate(async () => {
+    let frames = 0;
+    const end = performance.now() + 1000;
+    await new Promise((done) => {
+      const tick = () => { document.querySelector('#app > li > button').removeAttribute('data-pagefork-hidden'); frames += 1; performance.now() < end ? requestAnimationFrame(tick) : done(); };
+      tick();
+    });
+    return frames;
+  });
+  const used = (await p.passes()) - settledPasses;
+  assert.ok(used <= r + 1, `passes ${used} <= frames ${r} + 1`);
+  await settled(p, 1000);
+});
+
+test('R1: 1000 replaced instances re-rendered 10 times finish within 2 s (measured number is printed)', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.run({ sync: [REP] });
+  const ms = await p.page.evaluate(async () => {
+    const start = performance.now();
+    for (let i = 0; i < 10; i++) {
+      window.render(1000);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      if (document.querySelectorAll('[data-pagefork-r]').length !== 1000) throw new Error(`round ${i}: ${document.querySelectorAll('[data-pagefork-r]').length} replacements`);
+    }
+    return performance.now() - start;
+  });
+  console.log(`# replace: 10 x 1000 re-renders: ${ms.toFixed(0)} ms`);
+  assert.ok(ms < 2000, `${ms} ms`);
+});
+
+for (const [label, root] of [['button', '<button class="rep">{{text}}</button>'], ['div tabindex=0', '<div class="rep" tabindex="0">{{text}}</div>']]) {
+  test(`R2: a click, Enter and Space on a replacement (${label}) run the page's own handler exactly once`, { skip }, async (t) => {
+    const p = await iso(t);
+    await p.page.evaluate(() => window.render(1));
+    await p.run({ sync: [{ ...REP, template: root }] });
+    await p.frames();
+    const runs = async (act) => { await p.page.evaluate(() => (window.clicks = 0)); await act(); return p.page.evaluate(() => window.clicks); };
+    assert.equal(await runs(() => p.page.click('.rep')), 1, 'mouse click');
+    assert.equal(await runs(async () => { await p.page.focus('.rep'); await p.page.keyboard.press('Enter'); }), 1, 'Enter');
+    assert.equal(await runs(async () => { await p.page.focus('.rep'); await p.page.keyboard.press('Space'); }), 1, 'Space');
+  });
+
+  test(`R2: a disabled original disables the replacement (${label}): clicks, Enter and Space do nothing`, { skip }, async (t) => {
+    const p = await iso(t);
+    await p.page.evaluate(() => window.render(1));
+    await p.run({ sync: [{ ...REP, template: root }] });
+    await p.page.evaluate(() => (document.querySelector('#app > li > button:not([data-pagefork-r])').disabled = true));
+    await p.frames();
+    const rep = await p.page.evaluate(() => { const r = document.querySelector('.rep'); return [r.disabled === true, r.getAttribute('aria-disabled')]; });
+    assert.deepEqual(rep, label === 'button' ? [true, null] : [false, 'true']);
+    await p.page.evaluate(() => { window.clicks = 0; const r = document.querySelector('.rep'); r.focus(); r.click(); });
+    if (label !== 'button') { await p.page.keyboard.press('Enter'); await p.page.keyboard.press('Space'); }
+    assert.equal(await p.page.evaluate(() => window.clicks), 0);
+    await p.page.evaluate(() => (document.querySelector('#app > li > button:not([data-pagefork-r])').disabled = false));
+    await p.frames();
+    await p.page.click('.rep');
+    assert.equal(await p.page.evaluate(() => window.clicks), 1);
+  });
+}
+
+test('R2: text and aria changes by the app show up in the replacement on the next frame; focus stays', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(1));
+  await p.run({ sync: [{ ...REP, template: '<button class="rep">{{text}}</button>' }] });
+  const text = () => p.page.evaluate(() => document.querySelector('.rep').textContent);
+  assert.equal(await text(), 'Buy');
+  await p.page.evaluate(() => (document.querySelector('#app > li > button:not([data-pagefork-r])').textContent = 'Sold'));
+  await p.frames();
+  assert.equal(await text(), 'Sold');
+  await p.page.evaluate(() => (document.querySelector('#app > li > button:not([data-pagefork-r])').firstChild.data = 'Again')); // characterData
+  await p.frames();
+  assert.equal(await text(), 'Again');
+  await p.page.evaluate(() => document.querySelector('#app > li > button:not([data-pagefork-r])').setAttribute('aria-label', 'Buy now'));
+  await p.frames();
+  assert.equal(await p.page.evaluate(() => document.querySelector('.rep').getAttribute('aria-label')), 'Buy now');
+  await p.page.focus('.rep');
+  await p.page.evaluate(() => (document.querySelector('#app > li > button:not([data-pagefork-r])').textContent = 'Third'));
+  await p.frames();
+  assert.deepEqual(await p.page.evaluate(() => [document.activeElement.classList.contains('rep'), document.activeElement.textContent]), [true, 'Third']);
+});
+
+const FORMS = `<main id="m">
+  <p><input id="a"></p><p><select id="b"></select></p><p><textarea id="c"></textarea></p><p><span id="d" contenteditable></span></p>
+  <p><x-face id="e"></x-face></p><p><x-late id="f"></x-late></p><p><x-plain id="g"></x-plain></p><p><button id="h">go</button></p><p><b id="i"><input></b></p>
+</main>
+<script>
+  customElements.define('x-face', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } });
+  customElements.define('x-plain', class extends HTMLElement {});
+</script>`;
+
+test('R3: replace skips form controls and counts them; reshape and restyle still apply; check counts forms', { skip }, async (t) => {
+  const p = await iso(t, FORMS);
+  const rule = { id: 'e1', name: 'c', selector: 'main > p > *', level: 'replace', template: '<span class="rep">{{text}}</span>' };
+  assert.deepEqual(await p.run({ check: 'main > p > *' }), { count: 9, forms: 7 });
+  const r = await p.run({ sync: [rule] });
+  assert.deepEqual(r, { count: 2, skipped: 7 });
+  assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-r]')].map((x) => x.previousElementSibling.id)), ['g', 'h']);
+  const untouched = await p.page.evaluate(() => ['a', 'b', 'c', 'd', 'e', 'f', 'i'].map((id) => { const e = document.getElementById(id); return [e.hasAttribute('data-pagefork-c'), e.hasAttribute('data-pagefork-hidden'), e.nextElementSibling === null]; }));
+  assert.ok(untouched.every((u) => u.every((x) => x === (u.indexOf(x) === 2))), JSON.stringify(untouched));
+  const shape = await p.run({ sync: [{ ...rule, level: 'reshape', position: 'after' }] });
+  assert.equal(shape.skipped, 0);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-i]').length), 9);
+  assert.equal((await p.run({ sync: [{ id: 'e1', name: 'c', selector: 'main > p > *' }] })).count, 9);
+});
+
+const DANGER = [
+  '<div class="rep" onclick="window.pwn=1" ONMOUSEOVER="window.pwn=1">',
+  '<script>window.pwn=1</script>',
+  '<iframe srcdoc="<b>x</b>"></iframe>',
+  '<img src="javascript:window.pwn=1"><form action="JaVaScRiPt:window.pwn=1"><button formaction="\u0001 javascript:window.pwn=1">x</button></form>',
+  '<a href="java\tscript:window.pwn=1" id="tab">t</a><a href="java\nscript:window.pwn=1" id="nl">n</a><a href="https://ok.test/" id="ok">ok</a>',
+  '<svg><a xlink:href="javascript:window.pwn=1" href="javascript:window.pwn=1"><text>s</text></a></svg>',
+  '</div>',
+].join('');
+
+test('R4: templates are inert: no script, on* attribute, srcdoc or javascript: URL survives; slot values never become HTML', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => { window.render(1); const b = document.querySelector('#app button'); b.setAttribute('href', 'javascript:window.pwn=1'); b.textContent = '<img src=x onerror=window.pwn=1>'; });
+  await p.run({ sync: [{ ...REP, template: DANGER.replace('class="rep"', 'class="rep" data-h="{{attr:href}}" title="x"') + '' }] });
+  await p.frames();
+  const out = await p.page.evaluate(() => {
+    const rep = document.querySelector('.rep');
+    const all = [rep, ...rep.querySelectorAll('*')];
+    return {
+      scripts: rep.querySelectorAll('script').length,
+      on: all.flatMap((n) => [...n.attributes].map((a) => a.name)).filter((n) => /^on/i.test(n) || n === 'srcdoc').length,
+      urls: all.flatMap((n) => ['href', 'src', 'action', 'formaction', 'xlink:href'].filter((a) => n.hasAttribute(a)).map((a) => `${n.localName}:${a}`)),
+      pwn: typeof window.pwn,
+    };
+  });
+  assert.deepEqual(out, { scripts: 0, on: 0, urls: ['a:href'], pwn: 'undefined' }); // only the https link keeps its href
+  await p.run({ sync: [{ ...REP, template: '<a class="rep" href="{{attr:href}}"><span>{{text}}</span></a>' }] });
+  await p.frames();
+  const slots = await p.page.evaluate(() => { const rep = document.querySelector('.rep'); return { href: rep.hasAttribute('href'), img: rep.querySelectorAll('img').length, text: rep.textContent, pwn: typeof window.pwn }; });
+  assert.deepEqual(slots, { href: false, img: 0, text: '<img src=x onerror=window.pwn=1>', pwn: 'undefined' });
+});
+
+test('slots: children are clones, a selector slot clones the first match, no match or a bad selector gives nothing', { skip }, async (t) => {
+  const p = await iso(t, '<ul id="app"><li><button><b class="a">one</b><i class="a">two</i> tail</button></li></ul>');
+  const tpl = (inner) => ({ ...REP, template: `<div class="rep">${inner}</div>` });
+  await p.run({ sync: [tpl('<pagefork-slot name="children"></pagefork-slot>')] });
+  assert.deepEqual(await p.page.evaluate(() => [document.querySelector('.rep').innerHTML, document.querySelector('#app button:not([data-pagefork-r])').innerHTML]), ['<b class="a">one</b><i class="a">two</i> tail', '<b class="a">one</b><i class="a">two</i> tail']);
+  await p.run({ sync: [tpl('[<pagefork-slot selector=".a"></pagefork-slot>][<pagefork-slot selector=".none"></pagefork-slot>][<pagefork-slot selector="!!"></pagefork-slot>]')] });
+  assert.equal(await p.page.evaluate(() => document.querySelector('.rep').innerHTML), '[<b class="a">one</b>][][]');
+});
+
+test('R6: sync [] removes every insert and replacement and unhides every original; sync again reapplies; live rules survive a sync', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => { window.render(5); const bs = document.querySelectorAll('#app > li > button'); bs[0].style.setProperty('display', 'flex', 'important'); });
+  await p.run({ sync: [REP] });
+  await settled(p, 5);
+  assert.equal((await p.run({ sync: [] })).count, 0);
+  const off = await p.page.evaluate(() => { const bs = document.querySelectorAll('#app > li > button'); return { n: bs.length, left: document.querySelectorAll('[data-pagefork-r],[data-pagefork-i],[data-pagefork-hidden],[data-pagefork-c]').length, first: [bs[0].style.getPropertyValue('display'), bs[0].style.getPropertyPriority('display')], second: bs[1].style.display }; });
+  assert.deepEqual(off, { n: 5, left: 0, first: ['flex', 'important'], second: '' });
+  assert.equal(await p.has(), false);
+  await p.page.evaluate(() => window.render(3));
+  await p.frames(3);
+  assert.equal((await p.state()).reps, 0, 'a re-render after that adds no replacement');
+  assert.equal((await p.run({ sync: [REP] })).count, 3);
+  await settled(p, 3);
+  await p.run({ live: { name: 'live', selector: '#app', level: 'reshape', position: 'after', template: '<hr>' } });
+  assert.equal((await p.run({ sync: [] })).count, 1, 'the live rule stays');
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-i]').length), 1);
+});
+
+test('variant switch: a sync of the same rule with another template re-renders every replacement', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(10));
+  await p.run({ sync: [REP] });
+  await settled(p, 10);
+  await p.run({ sync: [{ ...REP, template: '<button class="rep two">[{{text}}]</button>' }] });
+  assert.deepEqual(await p.page.evaluate(() => [document.querySelectorAll('.rep.two').length, document.querySelectorAll('[data-pagefork-r]').length, document.querySelector('.rep').textContent]), [10, 10, '[Buy]']);
+  await p.run({ sync: [{ ...SHAPE('before'), id: 'e1' }] });
+  assert.deepEqual([await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-r]').length), (await p.state()).ins, (await p.state()).hidden], [0, 10, 0], 'replace to reshape');
+});
+
+test('recovery: a newer runtime world takes over and the older one stops without writing', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(10));
+  await p.run({ sync: [REP] });
+  await settled(p, 10);
+  const b = await p.world();
+  await b.run({ sync: [REP] });
+  await settled(p, 10);
+  await p.page.evaluate(() => window.render(10));
+  await settled(p, 10); // exactly one replacement per original, not two
+  assert.equal(await p.has(), false, 'the older world stopped');
+  await b.run({ sync: [] });
+  await p.page.evaluate(() => window.render(10));
+  await p.frames(3);
+  assert.deepEqual([(await p.state()).reps, (await p.state()).hidden], [0, 0]);
+});
+
+test('failures: a template with two roots or a slot root is a check templateError; a Trusted Types page fails cleanly', { skip }, async (t) => {
+  const p = await iso(t);
+  for (const bad of ['<b>a</b><i>b</i>', '<pagefork-slot name="children"></pagefork-slot>', 'text only', '<b>a</b> stray']) {
+    assert.equal(typeof (await p.run({ check: SEL, templates: [bad] })).templateError, 'string', bad);
+  }
+  assert.equal((await p.run({ check: SEL, templates: ['<b>ok</b>'] })).templateError, undefined);
+  const STATIC = `<!doctype html><ul id="app">${'<li><button>Buy</button></li>'.repeat(3)}</ul>`; // a page under Trusted Types cannot render with innerHTML itself
+  const tt = await iso(t, STATIC, { 'content-security-policy': "require-trusted-types-for 'script'" });
+  assert.equal(typeof (await tt.run({ check: SEL, templates: ['<b>a</b>'] })).templateError, 'string');
+  assert.deepEqual(await tt.run({ sync: [REP] }), { count: 0, skipped: 0 });
+  assert.deepEqual(await tt.state(), { reps: 0, ins: 0, hidden: 0, orig: 3, paired: true, shown: 3 });
+});
+
+test('ceiling: a sibling-counting selector flips on foreign mutations but never loops', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.run({ sync: [{ ...REP, selector: '#app > li > button:last-child' }] });
+  await p.frames(3);
+  const base = await p.passes();
+  await p.page.waitForTimeout(500);
+  assert.equal(await p.passes(), base);
+});
+
+test('set editor: a replace row shows its template next to the css; saving unchanged keeps the payload; editing the template changes only it', { skip }, async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const ext = (f) => readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+  await page.route('http://editor.test/**', (r) => {
+    const f = new URL(r.request().url()).pathname.slice(1).split('?')[0];
+    r.fulfill({ contentType: f.endsWith('.js') ? 'text/javascript' : 'text/html', body: ext(f) });
+  });
+  const payload = { name: 'btn', match: { selector: 'button' }, level: 'replace', css: '[data-pagefork-c="btn"]{color:red}', template: '<b>{{text}}</b>', variants: { compact: { css: 'a{}' } }, variant: 'compact' };
+  await page.addInitScript((edit) => {
+    window.sent = [];
+    window.chrome = { runtime: { sendMessage: async (m) => (window.sent.push(m), m.type === 'setEdits' ? { ok: true, result: { edits: [edit], overview: '' } } : { ok: true, result: { needReload: 0 } }) } };
+  }, { id: 'e1', kind: 'component', pattern: 'https://a.com/*', payload });
+  await page.goto('http://editor.test/editor.html?set=S');
+  await page.waitForSelector('.edit');
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.edit textarea')].map((x) => x.value)), ['[data-pagefork-c="btn"]{color:red}', '<b>{{text}}</b>']);
+  const save = async () => { await page.evaluate(() => (document.getElementById('status').textContent = '')); await page.click('#save'); await page.waitForFunction(() => document.getElementById('status').textContent === 'Saved.'); return page.evaluate(() => window.sent.filter((m) => m.type === 'saveSet').at(-1).edits[0].payload); };
+  assert.deepEqual(await save(), payload);
+  await page.locator('.edit textarea').nth(1).fill('<i>{{text}}</i>');
+  assert.deepEqual(await save(), { ...payload, template: '<i>{{text}}</i>' });
 });

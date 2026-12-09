@@ -85,6 +85,7 @@ function rig(seedEdits = []) {
   const openTabs = [{ id: 1, url: 'https://a.com/p' }, { id: 2, url: 'https://b.com/' }];
   let live = 0;
   let checkCount = 0;
+  let checkExtra = {};
   const stamps = [];
   const blocked = [];
   const c = createCommands({
@@ -92,7 +93,7 @@ function rig(seedEdits = []) {
     marks: quietMarks,
     access: allowAll,
     tabs: { list: async () => openTabs, url: async (id) => openTabs.find((t) => t.id === id)?.url ?? '', reload: async (id) => log.push(['reload', id]), wake: async (id) => log.push(['wake', id]), matching: async (p) => openTabs.filter((t) => t.url.startsWith(p.replace('*', ''))) },
-    runtime: { run: async (id, msg) => (log.push(['run', id, msg]), msg.check === undefined ? { count: 0 } : checkCount === 'bad' ? { error: 'not a selector' } : { count: checkCount }) },
+    runtime: { run: async (id, msg) => (log.push(['run', id, msg]), msg.check === undefined ? { count: 0 } : checkCount === 'bad' ? { error: 'not a selector' } : { count: checkCount, ...checkExtra }) },
     css: { insert: async (id, css) => log.push(['insert', id, css]), remove: async (id, css) => log.push(['remove', id, css]) },
     sessions: { send: async () => (log.push(['attach']), send) },
     marks: { ...quietMarks, touch: async (id) => void log.push(['touch', id]), live: async () => live },
@@ -100,7 +101,7 @@ function rig(seedEdits = []) {
     access: { has: async (url) => !blocked.some((b) => url.startsWith(b)) },
     warn: (...a) => log.push(['warn', ...a]),
   });
-  return { store, c, log, cdp, stamps, openTabs, setCheck: (n) => (checkCount = n), setLive: (n) => (live = n), block: (prefix) => blocked.push(prefix) };
+  return { store, c, log, cdp, stamps, openTabs, setCheck: (n) => (checkCount = n), setCheckExtra: (o) => (checkExtra = o), setLive: (n) => (live = n), block: (prefix) => blocked.push(prefix) };
 }
 
 test('run_js, get_html and set_html wake a discarded tab before attaching', async () => {
@@ -625,7 +626,7 @@ test('set_component: matched count comes from the page; persist:false marks the 
   assert.deepEqual(r, { matched: 1000 });
   assert.deepEqual(await store.list(), []);
   assert.ok(log.some((l) => l[0] === 'touch'));
-  assert.deepEqual(runs(log)[1][2], { live: { name: 'btn', selector: 'b' } });
+  assert.deepEqual(runs(log)[1][2], { live: { name: 'btn', selector: 'b', level: 'restyle' } });
 });
 
 test('set_component: a bad selector errors, saves nothing and inserts no css', async () => {
@@ -797,4 +798,170 @@ test('saving a component into a switched-off set brings the older css back in cr
   assert.deepEqual(tab1, ['insert blue{}', 'remove blue{}', 'insert red{}', 'insert blue{}']);
   assert.deepEqual(log.filter((l) => l[0] === 'insert' && l[1] === 3).map((l) => l[2]), ['red{}', 'blue{}']);
   assert.deepEqual(runs(log).filter((l) => l[1] === 3).map(syncOf), [['b', 'b']]);
+});
+
+// ---- component slice 2: reshape, replace, variants
+const TPL = '<button class="r">{{text}}</button>';
+const REPLACE = (extra = {}) => ({ name: 'btn', match: { selector: '#app > button' }, level: 'replace', css: 'base{}', template: TPL, ...extra });
+const VARIANTS = { compact: { css: 'compact{}', template: '<b>{{text}}</b>' }, base: {} };
+const setComponent = (c, over = {}) => c.commands.set_component({ tabId: 1, name: 'btn', selector: '#app > button', css: 'base{}', persist: true, pattern: P, url: P, set: 'S', ...over });
+const inserts = (log) => log.filter((l) => l[0] === 'insert').map((l) => [l[1], l[2]]);
+const removes = (log) => log.filter((l) => l[0] === 'remove').map((l) => [l[1], l[2]]);
+
+test('set_component: replace with variants stores every field; the css inserted and the rule synced are the effective ones', async () => {
+  const { c, log, store } = rig();
+  await setComponent(c, { level: 'replace', template: TPL, variants: VARIANTS, variant: 'compact' });
+  const [e] = await store.list();
+  assert.deepEqual(e.payload, REPLACE({ variants: VARIANTS, variant: 'compact' }));
+  assert.deepEqual(inserts(log), [[1, 'compact{}']]);
+  const sync = runs(log).find((l) => l[2].sync)[2].sync;
+  assert.deepEqual(sync, [{ id: 'e1', name: 'btn', selector: '#app > button', level: 'replace', template: '<b>{{text}}</b>' }]);
+  assert.deepEqual(runs(log)[0][2], { check: '#app > button', templates: ['<b>{{text}}</b>', '<b>{{text}}</b>', TPL] });
+});
+
+test('set_component: reshape stores template and position; a restyle call with no new arguments still stores the slice 1 payload', async () => {
+  const { c, store } = rig();
+  await setComponent(c, { level: 'reshape', template: '<i/>', position: 'append' });
+  await setComponent(c);
+  const [a, b] = await store.list();
+  assert.deepEqual(a.payload, { name: 'btn', match: { selector: '#app > button' }, level: 'reshape', css: 'base{}', template: '<i/>', position: 'append' });
+  assert.deepEqual(b.payload, CP('base{}'));
+});
+
+test('set_component R3: replace is refused when any match is a form control (also when only a variant replaces); reshape and restyle are allowed', async () => {
+  const { c, log, store, setCheck, setCheckExtra } = rig();
+  setCheck(5);
+  setCheckExtra({ forms: 3 });
+  const msg = /Refused: level replace can't be used on form controls: 3 of 5 matches are or contain input, select, textarea, \[contenteditable\] or a form-associated custom element/;
+  await assert.rejects(setComponent(c, { level: 'replace', template: TPL }), msg);
+  await assert.rejects(setComponent(c, { variants: { r: { level: 'replace', template: TPL } } }), msg);
+  assert.deepEqual(await store.list(), []);
+  assert.equal(inserts(log).length, 0);
+  await setComponent(c, { level: 'reshape', template: '<i/>', position: 'before' });
+  await setComponent(c);
+  assert.equal((await store.list()).length, 2);
+});
+
+test('set_component failures: reshape without position, replace without template, a variant not in variants and a templateError store nothing', async () => {
+  const { c, log, store, setCheckExtra } = rig();
+  await assert.rejects(setComponent(c, { level: 'reshape', template: '<i/>' }), /Invalid component: .*position/);
+  await assert.rejects(setComponent(c, { level: 'replace' }), /Invalid component: .*template/);
+  await assert.rejects(setComponent(c, { variants: { a: {} }, variant: 'b' }), /Invalid component: variant must be one of/);
+  setCheckExtra({ templateError: 'a template needs exactly one root element' });
+  await assert.rejects(setComponent(c, { level: 'replace', template: '<a/><b/>' }), /Invalid template: a template needs exactly one root/);
+  assert.deepEqual(await store.list(), []);
+  assert.equal(inserts(log).length, 0);
+});
+
+async function variantRig() {
+  const r = rig();
+  r.openTabs.push({ id: 3, url: P });
+  await r.store.add({ pattern: P, kind: 'component', payload: REPLACE({ variants: VARIANTS, variant: 'base' }), set: 'S' }); // e1
+  await r.store.add({ pattern: P, kind: 'css', payload: { css: 'later{}' }, set: 'S' }); // e2
+  await r.store.add({ pattern: 'https://b.com/*', kind: 'component', payload: REPLACE({ variants: VARIANTS }), set: 'S' }); // e3
+  r.log.length = 0;
+  return r;
+}
+
+test('use_variant R5: every open tab the edit covers swaps css in creation order and syncs the variant template, with no reload', async () => {
+  const { c, log, store } = await variantRig();
+  const r = await c.commands.use_variant({ name: 'btn', variant: 'compact', set: 'S' });
+  assert.deepEqual(r, { on: true, tabs: 3 });
+  for (const id of [1, 3]) {
+    assert.deepEqual(removes(log).filter((x) => x[0] === id), [[id, 'base{}'], [id, 'later{}']]);
+    assert.deepEqual(inserts(log).filter((x) => x[0] === id), [[id, 'compact{}'], [id, 'later{}']]);
+    assert.equal(runs(log).find((l) => l[1] === id).at(2).sync[0].template, '<b>{{text}}</b>');
+  }
+  assert.ok(!log.some((l) => l[0] === 'reload'));
+  assert.deepEqual((await store.list()).map((e) => e.payload.variant), ['compact', undefined, 'compact']);
+  // b.com tab: the edit e3 has the same name in the same set, so it switches as well
+  assert.deepEqual(removes(log).filter((x) => x[0] === 2), [[2, 'base{}']]);
+});
+
+test('use_variant R5 failures: unknown variant, unknown component, or one same-name edit lacking it change nothing', async () => {
+  const { c, log, store } = await variantRig();
+  const before = JSON.stringify(await store.list());
+  await assert.rejects(c.commands.use_variant({ name: 'btn', variant: 'nope', set: 'S' }), /Unknown variant "nope" for component "btn" \(variants: compact, base\)/);
+  await assert.rejects(c.commands.use_variant({ name: 'ghost', variant: 'compact', set: 'S' }), /No component "ghost" in set "S"/);
+  await store.add({ pattern: P, kind: 'component', payload: REPLACE({ variants: { only: {} } }), set: 'S' });
+  log.length = 0;
+  const mixed = JSON.stringify(await store.list());
+  await assert.rejects(c.commands.use_variant({ name: 'btn', variant: 'compact', set: 'S' }), /Unknown variant "compact"/);
+  assert.equal(JSON.stringify(await store.list()), mixed);
+  assert.notEqual(before, mixed);
+  assert.deepEqual(log, []);
+});
+
+test('use_variant with the set off: saved, no tab touched; use_set on then inserts the variant css', async () => {
+  const { c, log, store } = await variantRig();
+  await c.commands.use_set({ tabId: 1, url: P, set: 'S', on: false });
+  log.length = 0;
+  assert.deepEqual(await c.commands.use_variant({ name: 'btn', variant: 'compact', set: 'S' }), { on: false, tabs: 0 });
+  assert.deepEqual(log, []);
+  assert.equal((await store.list())[0].payload.variant, 'compact');
+  await c.commands.use_set({ tabId: 1, url: P, set: 'S', on: true });
+  assert.ok(inserts(log).some((x) => x[1] === 'compact{}'));
+});
+
+test('use_variant persists: a reload replays the variant css and syncs the variant template; export and import keep variants', async () => {
+  const { c, log, store } = await variantRig();
+  await c.commands.use_variant({ name: 'btn', variant: 'compact', set: 'S' });
+  log.length = 0;
+  await c.onCommitted(1, P, 'd1');
+  await c.onDomReady(1, P, 'd1');
+  assert.deepEqual(inserts(log).map((x) => x[1]), ['compact{}', 'later{}']);
+  assert.equal(runs(log).at(-1)[2].sync[0].template, '<b>{{text}}</b>');
+  const file = JSON.stringify(await store.exportSets(['S']));
+  const other = createEditStore(memStorage());
+  await other.importSets(file);
+  const [e] = await other.list();
+  assert.deepEqual([e.payload.variant, e.payload.variants], ['compact', VARIANTS]);
+});
+
+test('R6: use_set off/on, remove_edit, clear_edits and delete_set on a replace edit take its css and nodes out of both tabs without a reload', async () => {
+  const flows = {
+    off: (c) => c.commands.use_set({ tabId: 1, url: P, set: 'S', on: false }),
+    remove: (c, id) => c.commands.remove_edit({ id }),
+    clear: (c) => c.commands.clear_edits({ pattern: P }),
+    delete: (c) => c.commands.delete_set({ name: 'S', tabId: 1, url: P }),
+  };
+  for (const [name, run] of Object.entries(flows)) {
+    const r = rig();
+    r.openTabs.push({ id: 3, url: P });
+    const e = await r.store.add({ pattern: P, kind: 'component', payload: REPLACE({ variants: VARIANTS, variant: 'compact' }), set: 'S' });
+    r.log.length = 0;
+    await run(r.c, e.id);
+    assert.deepEqual(removes(r.log).map((x) => x[0]).sort(), [1, 3], name);
+    assert.ok(removes(r.log).every((x) => x[1] === 'compact{}'), name);
+    assert.deepEqual(runs(r.log).map((l) => [l[1], l[2].sync]).sort(), [[1, []], [3, []]], name);
+    assert.ok(!r.log.some((l) => l[0] === 'reload'), name);
+  }
+  const r = rig();
+  const e = await r.store.add({ pattern: P, kind: 'component', payload: REPLACE({ variants: VARIANTS, variant: 'compact' }), set: 'S' });
+  await r.c.commands.use_set({ tabId: 1, url: P, set: 'S', on: false });
+  r.log.length = 0;
+  await r.c.commands.use_set({ tabId: 1, url: P, set: 'S', on: true });
+  assert.deepEqual(runs(r.log).at(-1)[2].sync, [{ id: e.id, name: 'btn', selector: '#app > button', level: 'replace', template: '<b>{{text}}</b>' }]);
+});
+
+test('save_set: an unchanged variants payload keeps id and payload; a changed variant css swaps the old effective css for the new, no reload', async () => {
+  const { c, log, store } = rig();
+  const payload = REPLACE({ variants: VARIANTS, variant: 'compact' });
+  const e = await store.add({ pattern: P, kind: 'component', payload, set: 'S' });
+  const same = await c.commands.save_set({ name: 'S', edits: [{ id: e.id, pattern: P, kind: 'component', payload }], seen: [e.id] });
+  assert.deepEqual([same, (await store.list())[0].payload, (await store.list())[0].id], [{ needReload: 0 }, payload, e.id]);
+  log.length = 0;
+  const next = { ...payload, variants: { ...VARIANTS, compact: { ...VARIANTS.compact, css: 'compact2{}' } } };
+  const r = await c.commands.save_set({ name: 'S', edits: [{ id: e.id, pattern: P, kind: 'component', payload: next }], seen: [e.id] });
+  assert.equal(r.needReload, 0);
+  assert.deepEqual([removes(log), inserts(log)], [[[1, 'compact{}']], [[1, 'compact2{}']]]);
+});
+
+test('existing data: a 0.4.0 restyle payload replays as before, and an old css-only bundle still imports', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: P, kind: 'component', payload: CP('old{}') });
+  await c.onCommitted(1, P, 'd1');
+  await c.onDomReady(1, P, 'd1');
+  assert.deepEqual(inserts(log), [[1, 'old{}']]);
+  assert.deepEqual(runs(log).at(-1)[2].sync, [{ id: 'e1', name: 'btn', selector: '#app > button', level: 'restyle' }]);
 });

@@ -135,6 +135,18 @@ export function createEditStore(storage) {
         await storage.set({ edits: [...edits.filter((e) => !before.includes(e)), ...after], seq: n, sets: { ...sets, [name]: nextInfo } });
         return { before, after, on: enabled(sets, name) };
       }),
+    // Switches the variant in use on every component edit of that name in the set: all of them, or none (and an error).
+    useVariant: (set, name, variant) =>
+      serial(async () => {
+        const { edits, sets } = await load();
+        const target = edits.filter((e) => e.set === set && e.kind === 'component' && e.payload.name === name);
+        if (!target.length) throw new Error(`No component "${name}" in set "${set}"`);
+        const lacking = target.find((e) => !Object.hasOwn(e.payload.variants ?? {}, variant));
+        if (lacking) throw new Error(`Unknown variant "${variant}" for component "${name}" (variants: ${Object.keys(lacking.payload.variants ?? {}).join(', ') || 'none'})`);
+        const after = target.map((e) => ({ ...e, payload: { ...e.payload, variant } }));
+        await storage.set({ edits: edits.map((e) => after.find((x) => x.id === e.id) ?? e) });
+        return { before: target, after, on: enabled(sets, set) };
+      }),
     describe: (name, overview) =>
       serial(async () => {
         const { sets } = await load();

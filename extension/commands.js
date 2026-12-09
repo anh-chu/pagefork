@@ -2,6 +2,7 @@ import { getHtml, runJs, screenshot, setHtml } from './cdp.js';
 
 import { KINDS } from './edits.js';
 import { urlMatches } from './lib/match.js';
+import { checkPayload, componentConfig } from './lib/bundle.js';
 import { noAccessMessage } from './lib/access.js';
 
 // deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}, sessions {send(tabId)},
@@ -9,8 +10,12 @@ import { noAccessMessage } from './lib/access.js';
 const needsDebugger = (e) => e.kind === 'html' || e.kind === 'js'; // css and component edits apply without one
 const hasCss = (e) => e.kind === 'css' || e.kind === 'component';
 const isComponent = (e) => e.kind === 'component';
-const cssOf = (e) => e.payload.css;
-const ruleOf = (e) => ({ id: e.id, name: e.payload.name, selector: e.payload.match.selector });
+// Components carry variants: what the page gets is the effective config (the base with the variant in use laid over it).
+const cssOf = (e) => (isComponent(e) ? componentConfig(e.payload).css : e.payload.css);
+// What the in-page runtime needs of a config (defined fields only).
+const liveOf = (c) => Object.fromEntries(['name', 'selector', 'level', 'template', 'position'].map((k) => [k, c[k]]).filter(([, v]) => v !== undefined));
+const ruleOf = (e) => ({ id: e.id, ...liveOf(componentConfig(e.payload)) });
+const configs = (p) => [componentConfig(p), ...Object.keys(p.variants ?? {}).map((v) => componentConfig(p, v))];
 
 export function createCommands({ store, tabs, css, runtime, sessions, marks, page, access, warn = console.warn }) {
   // Site access is optional: a command on a page Pagefork may not touch fails with what to tell the user.
@@ -141,17 +146,59 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return remember(a, 'html', { selector: a.selector, html: a.html, mode: a.mode });
     },
     // Marks every element the selector matches (and keeps marking re-rendered ones) so css can style them as a component.
+    // Levels reshape and replace also insert or render the template; replace is refused on form controls.
     set_component: async (a) => {
       await needAccess(a.tabId);
       await tabs.wake(a.tabId);
-      const check = await runtime.run(a.tabId, { check: a.selector });
+      const payload = {
+        name: a.name,
+        match: { selector: a.selector },
+        level: a.level ?? 'restyle',
+        css: a.css,
+        ...(a.template !== undefined && { template: a.template }),
+        ...(a.position !== undefined && { position: a.position }),
+        ...(a.variants !== undefined && { variants: a.variants }),
+        ...(a.variant !== undefined && { variant: a.variant }),
+      };
+      const bad = checkPayload('component', payload);
+      if (bad) throw new Error(`Invalid component: ${bad}`);
+      const all = configs(payload);
+      const templates = all.filter((c) => c.level !== 'restyle').map((c) => c.template);
+      const check = await runtime.run(a.tabId, { check: a.selector, ...(templates.length && { templates }) });
       if (check?.error) throw new Error(`Invalid selector ${a.selector}: ${check.error}`);
-      const payload = { name: a.name, match: { selector: a.selector }, level: 'restyle', css: a.css };
+      if (check?.templateError) throw new Error(`Invalid template: ${check.templateError}`);
+      if (all.some((c) => c.level === 'replace') && check?.forms > 0) {
+        throw new Error(
+          `Refused: level replace can't be used on form controls: ${check.forms} of ${check.count} matches are or contain input, select, textarea, [contenteditable] or a form-associated custom element. Use reshape or restyle.`,
+        );
+      }
+      const effective = componentConfig(payload);
       // Saved for pages this tab is not on (explicit pattern): nothing is applied here, so nothing is half-applied.
       if (a.persist && a.url && !urlMatches(a.pattern, a.url)) return { applied: false, ...(await remember(a, 'component', payload)) };
-      await css.insert(a.tabId, a.css);
-      if (!a.persist) await runtime.run(a.tabId, { live: { name: a.name, selector: a.selector } });
+      await css.insert(a.tabId, effective.css);
+      if (!a.persist) await runtime.run(a.tabId, { live: liveOf(effective) });
       return { matched: check?.count ?? 0, ...(await remember(a, 'component', payload)) };
+    },
+    // Switch the variant in use; every open tab the edit covers changes at once, no reload.
+    use_variant: async ({ name, variant, set = 'default' }) => {
+      const { before, after, on } = await store.useVariant(set, name, variant);
+      if (!on) return { on: false, tabs: 0 };
+      const tabsDone = new Set();
+      for (const t of await tabs.list()) {
+        if (!(await access.has(t.url ?? ''))) continue;
+        const changed = after.filter((e) => urlMatches(e.pattern, t.url));
+        if (!changed.length) continue;
+        // Re-insert from the first changed sheet on, in creation order, so the cascade equals a reload's replay.
+        const sheets = (await store.matching(t.url, KINDS)).filter(hasCss);
+        const from = sheets.findIndex((e) => changed.some((c) => c.id === e.id));
+        const old = (e) => before.find((b) => b.id === e.id) ?? e;
+        const redo = sheets.slice(from);
+        for (const e of redo) await css.remove(t.id, cssOf(old(e))).catch((err) => warn('removeCSS', err.message));
+        for (const e of redo) await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+        await syncComponents(t.id, t.url);
+        tabsDone.add(t.id);
+      }
+      return { on: true, tabs: tabsDone.size };
     },
     add_css: async (a) => {
       await needAccess(a.tabId);

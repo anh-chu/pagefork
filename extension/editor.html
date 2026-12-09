@@ -13,6 +13,8 @@
   .edit .head { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
   .kind { font: 600 11px/18px ui-monospace, monospace; text-transform: uppercase; background: var(--chip); border-radius: 4px; padding: 0 6px; }
   .pair { display: grid; grid-template-columns: 1fr 140px; gap: 12px; }
+  .codes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 700px) { .codes { grid-template-columns: 1fr; } }
   button { padding: 6px 14px; font: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
   button.primary { background: var(--on); border-color: var(--on); color: #fff; font-weight: 600; }
   button.link { border: 0; padding: 0; color: var(--muted); text-decoration: underline; }
