@@ -748,3 +748,43 @@ test('edits saved by 0.4.0 (no set, css/html/js) load and replay as before', asy
   await c.onCommitted(1, 'https://a.com/p', 'd');
   assert.ok(!log.some((l) => l[0] === 'run'), 'no component runtime call for pages without component edits');
 });
+
+test('use_set from /a updates a /b tab covered by a different pattern of the same global set, in both directions, and restamps it', async () => {
+  const { c, log, store, stamps, openTabs } = rig();
+  openTabs.push({ id: 3, url: 'https://a.com/b' }, { id: 4, url: 'https://a.com/p' });
+  await store.add({ pattern: 'https://a.com/p', kind: 'component', payload: CP('pa{}'), set: 'S' });
+  await store.add({ pattern: 'https://a.com/b', kind: 'component', payload: CP('pb{}', '.b'), set: 'S' });
+  log.length = 0;
+  await c.commands.use_set({ tabId: 1, url: 'https://a.com/p', set: 'S', on: false });
+  assert.deepEqual(log.filter((l) => l[0] === 'remove').map((l) => [l[1], l[2]]).sort(), [[1, 'pa{}'], [3, 'pb{}'], [4, 'pa{}']]);
+  assert.deepEqual(runs(log).map((l) => [l[1], l[2].sync]).sort(), [[1, []], [3, []], [4, []]]);
+  assert.deepEqual(stamps.filter(([id]) => id === 3).at(-1), [3, []]);
+  assert.deepEqual(stamps.filter(([id]) => id === 4).at(-1), [4, []], 'a second tab on the same page is restamped too');
+  log.length = 0;
+  await c.commands.use_set({ tabId: 1, url: 'https://a.com/p', set: 'S', on: true });
+  assert.deepEqual(log.filter((l) => l[0] === 'insert').map((l) => [l[1], l[2]]).sort(), [[1, 'pa{}'], [3, 'pb{}'], [4, 'pa{}']]);
+  assert.deepEqual(runs(log).filter((l) => l[1] === 3).map(syncOf), [['.b']]);
+  assert.deepEqual(stamps.filter(([id]) => id === 3).at(-1), [3, ['S']]);
+});
+
+test('set_component with an explicit pattern for another URL saves the edit and touches nothing in this tab, without throwing', async () => {
+  const { c, log, store } = rig();
+  const r = await c.commands.set_component({ tabId: 1, name: 'btn', selector: 'b', css: 'x{}', persist: true, pattern: 'https://a.com/other', url: 'https://a.com/p', set: 'fresh' });
+  assert.deepEqual(r, { applied: false, editId: 'e1', pattern: 'https://a.com/other', set: 'fresh' });
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(log.filter((l) => l[0] === 'insert' || (l[0] === 'run' && !l[2].check)), []);
+});
+
+test('saving a component into a switched-off set brings the older css back in creation order, here and in other open tabs', async () => {
+  const { c, log, store, openTabs } = rig();
+  openTabs.push({ id: 3, url: 'https://a.com/p' });
+  const p = 'https://a.com/p';
+  await c.commands.set_component({ tabId: 1, name: 'btn', selector: 'b', css: 'red{}', persist: true, pattern: p, url: p, set: 'S' });
+  await c.commands.use_set({ tabId: 1, url: p, set: 'S', on: false });
+  log.length = 0;
+  await c.commands.set_component({ tabId: 1, name: 'btn', selector: 'b', css: 'blue{}', persist: true, pattern: p, url: p, set: 'S' });
+  const tab1 = log.filter((l) => (l[0] === 'insert' || l[0] === 'remove') && l[1] === 1).map((l) => `${l[0]} ${l[2]}`);
+  assert.deepEqual(tab1, ['insert blue{}', 'remove blue{}', 'insert red{}', 'insert blue{}']);
+  assert.deepEqual(log.filter((l) => l[0] === 'insert' && l[1] === 3).map((l) => l[2]), ['red{}', 'blue{}']);
+  assert.deepEqual(runs(log).filter((l) => l[1] === 3).map(syncOf), [['b', 'b']]);
+});

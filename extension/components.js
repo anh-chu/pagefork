@@ -36,9 +36,12 @@ export function pageforkComponents(msg) {
     }
     for (const el of document.querySelectorAll(`[${ATTR}]`)) if (!want.has(el)) el.removeAttribute(ATTR);
     for (const [el, name] of want) if (el.getAttribute(ATTR) !== name) el.setAttribute(ATTR, name);
-    // Our own writes are dropped here and nowhere else: filtering by attribute name would never repair a page that strips the mark.
-    S.observer?.takeRecords();
+    // Our own writes are dropped here. A record that is anything else was made by the page while we wrote (a custom
+    // element reacting to the mark, say) and needs another pass; so does a mark the page stripped in that same task.
+    const ours = (r) => r.type === 'attributes' && r.attributeName === ATTR && r.target.getAttribute(ATTR) === (want.get(r.target) ?? null);
+    const foreign = S.observer ? S.observer.takeRecords().some((r) => !ours(r)) : false;
     S.passes += 1;
+    if (foreign) schedule();
     return want.size;
   };
   // At most one pass per frame; the timer covers hidden tabs, where requestAnimationFrame pauses.

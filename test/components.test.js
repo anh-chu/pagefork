@@ -181,3 +181,48 @@ test('teardown: sync [] removes every mark and stops observing; sync again re-ma
   assert.equal((await p.run({ sync: [] })).count, 1, 'the live rule stays');
   assert.equal(await p.page.evaluate(() => document.getElementById('app').getAttribute('data-pagefork-c')), 'live');
 });
+
+test('R2: a page mutation made synchronously in response to a mark is not lost (custom element appends a matching sibling)', { skip }, async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('http://fixture.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<main id="m"></main>' }));
+  await page.goto('http://fixture.test/');
+  await page.evaluate(() => {
+    customElements.define('x-card', class extends HTMLElement {
+      static observedAttributes = ['data-pagefork-c'];
+      attributeChangedCallback(name, old, now) {
+        if (now && !this.dataset.spawned) {
+          const s = document.createElement('div');
+          s.dataset.spawned = '1';
+          this.after(s);
+        }
+      }
+    });
+  });
+  await page.evaluate(pageforkComponents, { sync: [{ id: 'e1', name: 'card', selector: 'main > *' }] });
+  await page.evaluate(() => document.getElementById('m').append(document.createElement('x-card')));
+  await page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r)); });
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('main > *')].map((e) => e.getAttribute('data-pagefork-c'))), ['card', 'card']);
+});
+
+test('set editor: a component row opens with its selector and saves unchanged (real editor.js, stubbed chrome.runtime)', { skip }, async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const ext = (f) => readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+  await page.route('http://editor.test/**', (r) => {
+    const f = new URL(r.request().url()).pathname.slice(1).split('?')[0];
+    r.fulfill({ contentType: f.endsWith('.js') ? 'text/javascript' : 'text/html', body: ext(f) });
+  });
+  const payload = { name: 'btn', match: { selector: 'button' }, level: 'restyle', css: '[data-pagefork-c="btn"]{color:red}' };
+  await page.addInitScript((edit) => {
+    window.sent = [];
+    window.chrome = { runtime: { sendMessage: async (m) => (window.sent.push(m), m.type === 'setEdits' ? { ok: true, result: { edits: [edit], overview: '' } } : { ok: true, result: { needReload: 0 } }) } };
+  }, { id: 'e1', kind: 'component', pattern: 'https://a.com/*', payload });
+  await page.goto('http://editor.test/editor.html?set=S');
+  await page.waitForSelector('.edit');
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('.edit input')].map((i) => i.value)[2]), 'button');
+  await page.click('#save');
+  await page.waitForFunction(() => document.getElementById('status').textContent === 'Saved.');
+  const saved = await page.evaluate(() => window.sent.find((m) => m.type === 'saveSet'));
+  assert.deepEqual(saved.edits[0].payload, payload);
+});

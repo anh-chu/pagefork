@@ -83,7 +83,7 @@ function makeRow(e) {
     fields: {
       pattern: el('input', { value: e.pattern ?? '', placeholder: 'https://*.example.com/*', spellcheck: false }),
       note: el('input', { value: e.note ?? '', maxLength: 200 }),
-      selector: el('input', { value: p.selector ?? '', spellcheck: false }),
+      selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
       mode,
       code: codeArea(e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
     },

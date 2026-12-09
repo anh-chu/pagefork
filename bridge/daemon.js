@@ -97,6 +97,7 @@ export function createDaemon({
     set_component: async (a) => {
       const tab = await target(a.tab);
       const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, css: a.css, ...persisted(a, tab) });
+      if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
     },
     add_css: async (a) => {

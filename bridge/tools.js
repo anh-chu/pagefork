@@ -36,7 +36,7 @@ export const TOOLS = [
       tab,
       name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('component name: 1-40 letters, digits, - or _'),
       selector: z.string().min(1).max(1000).describe('CSS selector for the instances; prefer structure over hashed class names'),
-      css: z.string().min(1).describe('css written against [data-pagefork-c="<name>"]'),
+      css: z.string().min(1).max(200000).describe('css written against [data-pagefork-c="<name>"]'),
       persist,
       pattern,
       set,

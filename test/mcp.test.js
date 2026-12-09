@@ -182,3 +182,15 @@ test('a targeted call whose tab lookup and command each fit the timeout is not c
     await d.daemon.stop();
   }
 });
+
+test('set_component css over the bundle limit is refused up front, so every saved edit can be exported and imported', async () => {
+  const d = await startDaemon();
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    const { tools } = await client.listTools();
+    assert.equal(tools.find((x) => x.name === 'set_component').inputSchema.properties.css.maxLength, 200000);
+  } finally {
+    await client.close();
+    await d.daemon.stop();
+  }
+});
