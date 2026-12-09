@@ -628,6 +628,31 @@ test('R1: two adjacent originals each get their own reshape insert, in either ru
   }
 });
 
+test('R1: a re-rendered original and a new neighbour appearing in the same update keep distinct reshape inserts', { skip }, async (t) => {
+  const p = await iso(t);
+  const rule = (id, selector, position) => ({ id, name: 'shared', selector, level: 'reshape', position, template: '<i>+</i>' });
+  await p.page.evaluate(() => { document.getElementById('app').innerHTML = '<section id="a"></section>'; });
+  await p.run({ sync: [rule('e1', '#a', 'after'), rule('e2', '#b', 'before')] });
+  await p.frames(2);
+  await p.page.evaluate(() => {
+    const app = document.getElementById('app');
+    const a = document.getElementById('a');
+    a.replaceWith(a.cloneNode(false));
+    const b = document.createElement('section');
+    b.id = 'b';
+    app.append(b);
+  });
+  await p.frames(3);
+  assert.deepEqual(await p.page.evaluate(() => [...document.getElementById('app').children].map((n) => n.id || n.localName)), ['a', 'i', 'i', 'b']);
+});
+
+test('R1: an SVG element named template inside a replace template renders instead of throwing', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => { document.getElementById('app').innerHTML = '<section id="a"></section>'; });
+  await p.run({ sync: [{ id: 'e1', name: 'svgt', selector: '#a', level: 'replace', template: '<div class="rep"><svg><template></template></svg></div>' }] });
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('div.rep[data-pagefork-r]').length), 1);
+});
+
 test('R5: a reshape variant that inserts a form control can switch to replace on the same element', { skip }, async (t) => {
   const p = await iso(t);
   await p.page.evaluate(() => window.render(1));

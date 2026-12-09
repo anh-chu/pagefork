@@ -136,7 +136,7 @@ export function pageforkComponents(msg) {
         const name = a.name.toLowerCase();
         if (name.startsWith('on') || name === 'srcdoc' || (URL_ATTRS.includes(name) && isJsUrl(a.value))) n.removeAttribute(a.name);
       }
-      if (n.localName === 'template') sanitize(n.content);
+      if (n.localName === 'template' && n.content) sanitize(n.content); // an SVG <template> has no content fragment
     }
   };
   const fill = (str, el, src) => str.replace(/\{\{(text|attr:[^}]+)\}\}/g, (_, k) => (k === 'text' ? src.textContent.trim() : (el.getAttribute(k.slice(5)) ?? '')));
@@ -236,8 +236,11 @@ export function pageforkComponents(msg) {
       // A neighbour is this original's own node if we rendered it for it, or if we rendered it for an original that has
       // left the page (a re-render): two adjacent originals never share one insert.
       const owner = at && S.by.get(at);
-      const mine = at && at.hasAttribute(KEY) && (at.getAttribute(REP) ?? at.getAttribute(INS) ?? r.name) === r.name && (owner === el || !owner?.isConnected); // a page-stripped root marker leaves the node ours
-      if (mine && at.getAttribute(KEY) === key && at.hasAttribute(r.level === 'replace' ? REP : INS)) kept.add(at);
+      const mine = at && !kept.has(at) && at.hasAttribute(KEY) && (at.getAttribute(REP) ?? at.getAttribute(INS) ?? r.name) === r.name && (owner === el || !owner?.isConnected); // a page-stripped root marker leaves the node ours
+      if (mine && at.getAttribute(KEY) === key && at.hasAttribute(r.level === 'replace' ? REP : INS)) {
+        S.by.set(at, el); // adopted from a re-rendered original: it is this one's now, so a neighbour can't claim it
+        kept.add(at);
+      }
       else {
         const node = render(el, r, r.t);
         node.setAttribute(KEY, key);
