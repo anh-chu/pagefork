@@ -1079,3 +1079,101 @@ test('save_set keeps a fingerprint component and syncs its rule into open tabs',
   const rule = [{ id: e.id, name: 'btn', fingerprint: FP, level: 'restyle' }];
   assert.deepEqual(runs(log).map((l) => l[2].sync), [rule, rule]); // the old edit leaves, the new one arrives: both sync
 });
+
+// ---- side panel: Before (hold-out of one tab), inventory
+const named = (name, css, selector, extra = {}) => ({ name, match: { selector }, level: 'restyle', css, ...extra });
+async function holdRig() {
+  const r = rig();
+  r.openTabs.push({ id: 3, url: P });
+  const a = await r.store.add({ pattern: P, kind: 'component', payload: named('a', 'a{}', 'sel-a'), set: 'S' });
+  const h = await r.store.add({ pattern: P, kind: 'component', payload: named('h', 'h{}', 'sel-h', { variants: { v2: { css: 'h2{}' } } }), set: 'S' });
+  const z = await r.store.add({ pattern: P, kind: 'component', payload: named('z', 'z{}', 'sel-z'), set: 'S' });
+  const o = await r.store.add({ pattern: P, kind: 'component', payload: named('o', 'o{}', 'sel-o'), set: 'T' });
+  r.log.length = 0;
+  return { ...r, a, h, z, o };
+}
+const syncsTo = (log, id) => runs(log).filter((l) => l[1] === id && l[2].sync).map((l) => l[2].sync.map((x) => x.selector));
+const heldCss = (log, id) => inserts(log).filter(([t, css]) => t === id && /^h\d?\{\}$/.test(css));
+
+test('panel hold: takes the edit out of this tab only, syncs this tab without it, and leaves the store alone', async () => {
+  const { c, log, store, h } = await holdRig();
+  const [edits, sets] = [await store.list(), await store.sets()];
+  await c.panel.hold(1, P, [h.id]);
+  assert.deepEqual(removes(log), [[1, 'h{}']]);
+  assert.deepEqual(syncsTo(log, 1), [['sel-a', 'sel-z', 'sel-o']]);
+  assert.deepEqual(runs(log).filter((l) => l[1] === 3), []);
+  assert.deepEqual([await store.list(), await store.sets()], [edits, sets]);
+});
+
+test('panel hold: no site access is a no-op', async () => {
+  const { c, log, block, h } = await holdRig();
+  block('https://a.com/');
+  await c.panel.hold(1, P, [h.id]);
+  assert.deepEqual(log, []);
+});
+
+test('panel hold: use_variant, a set switch, save_set and an agent save never put the held css back on this tab or sync it in; the other tab gets everything', async () => {
+  const { c, log, h, a, z, openTabs } = await holdRig();
+  await c.panel.hold(1, P, [h.id]);
+  const check = (what, otherTab) => {
+    assert.deepEqual(heldCss(log, 1), [], `${what}: no held css inserted on tab 1`);
+    for (const s of syncsTo(log, 1)) assert.ok(!s.includes('sel-h'), `${what}: sync to tab 1 without the held rule`);
+    if (otherTab) assert.ok(heldCss(log, 3).length && syncsTo(log, 3).some((s) => s.includes('sel-h')), `${what}: tab 3 is not held`);
+    log.length = 0;
+  };
+  log.length = 0;
+  await c.commands.use_variant({ name: 'h', variant: 'v2', set: 'S' });
+  check('use_variant', true);
+  await c.commands.use_set({ tabId: 1, url: P, set: 'S', on: false });
+  log.length = 0;
+  await c.commands.use_set({ tabId: 1, url: P, set: 'S', on: true });
+  assert.ok(inserts(log).some(([t, css]) => t === 1 && css === 'a{}'), 'the others come back');
+  check('use_set off/on', true);
+  await c.commands.use_set({ tabId: 1, url: P, set: 'T', on: false });
+  await c.commands.use_set({ tabId: 1, url: P, set: 'T', on: true });
+  check('use_set other set', false);
+  const rows = [a, h, z].map((e) => ({ id: e.id, kind: 'component', pattern: P, note: '', payload: e.id === h.id ? { ...e.payload, css: 'h3{}' } : e.payload }));
+  await c.commands.save_set({ name: 'S', edits: rows, seen: [a.id, h.id, z.id] });
+  assert.deepEqual(heldCss(log, 1), []);
+  for (const s of syncsTo(log, 1)) assert.ok(!s.includes('sel-h'));
+  assert.ok(inserts(log).some(([t, css]) => t === 3 && css === 'h3{}'), 'tab 3 gets the saved css');
+  log.length = 0;
+  await c.commands.set_component({ tabId: 1, name: 'n', selector: 'sel-n', css: 'n{}', persist: true, pattern: P, url: P, set: 'S' });
+  check('agent set_component', false);
+  assert.equal(openTabs.length, 3);
+});
+
+test('panel restore: sheets from the first held one on go back in creation order, then every rule syncs; a switched-off set is not inserted', async () => {
+  const { c, log, h } = await holdRig();
+  await c.panel.hold(1, P, [h.id]);
+  log.length = 0;
+  await c.panel.restore(1, P);
+  assert.deepEqual(removes(log), [[1, 'h{}'], [1, 'z{}'], [1, 'o{}']]);
+  assert.deepEqual(inserts(log), [[1, 'h{}'], [1, 'z{}'], [1, 'o{}']]);
+  assert.deepEqual(log.map((l) => l[0]), ['remove', 'remove', 'remove', 'insert', 'insert', 'insert', 'run']);
+  assert.deepEqual(syncsTo(log, 1), [['sel-a', 'sel-h', 'sel-z', 'sel-o']]);
+  await c.panel.hold(1, P, [h.id]);
+  await c.commands.use_set({ tabId: 1, url: P, set: 'S', on: false });
+  log.length = 0;
+  await c.panel.restore(1, P);
+  assert.deepEqual(inserts(log), [], 'the held sheet is gone with its set and nothing else is touched');
+  assert.deepEqual(heldCss(log, 1), []);
+});
+
+test('panel: after navigation the replay inserts every component css and the sync includes the held rule', async () => {
+  const { c, log, h } = await holdRig();
+  await c.panel.hold(1, P, [h.id]);
+  log.length = 0;
+  await c.onCommitted(1, P, 'doc2');
+  assert.deepEqual(inserts(log).map(([, css]) => css), ['a{}', 'h{}', 'z{}', 'o{}']);
+  assert.deepEqual(syncsTo(log, 1).at(-1), ['sel-a', 'sel-h', 'sel-z', 'sel-o']);
+});
+
+test('panel inventory: without access only { access: false }; with access the page\'s component sets and the runtime reply', async () => {
+  const { c, block } = await holdRig();
+  const r = await c.panel.inventory(1, P, ['f']);
+  assert.equal(r.access, true);
+  assert.deepEqual(r.sets.map((s) => [s.name, s.enabled, s.edits.map((e) => e.payload.name)]), [['S', true, ['a', 'h', 'z']], ['T', true, ['o']]]);
+  block('https://a.com/');
+  assert.deepEqual(await c.panel.inventory(1, P, ['f']), { access: false });
+});

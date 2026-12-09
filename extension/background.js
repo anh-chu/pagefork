@@ -76,7 +76,7 @@ const access = {
     return Boolean(o) && chrome.permissions.contains({ origins: [o] });
   },
 };
-const { commands, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, marks, page, access });
+const { commands, panel, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, marks, page, access });
 const quiet = (p) => p.catch((err) => console.warn('badge', err.message));
 
 // Listeners are registered at top level so a navigation wakes a suspended service worker.
@@ -84,6 +84,8 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
   onCommitted(d.tabId, d.url, d.documentId);
   quiet(marks.reset(d.tabId, d.url));
+  for (const p of panels) if (p.tabId === d.tabId) Object.assign(p, { held: null, outline: null, url: d.url }); // the old document took its outline and hold with it
+  persistPanels();
 });
 chrome.webNavigation.onDOMContentLoaded.addListener((d) => d.frameId === 0 && onDomReady(d.tabId, d.url, d.documentId));
 chrome.webNavigation.onCompleted.addListener((d) => {
@@ -109,12 +111,92 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     import: () => commands.import_sets({ text: msg.text }),
     setEdits: async () => ({ edits: (await store.list()).filter((e) => e.set === msg.set).sort((a, b) => a.seq - b.seq), overview: (await store.sets())[msg.set]?.overview }),
     saveSet: () => commands.save_set({ name: msg.set, overview: msg.overview, edits: msg.edits, seen: msg.seen }),
+    // side panel
+    inventory: () => panel.inventory(msg.tabId, msg.url, msg.fingerprints ?? []),
+    detect: () => commands.detect_components({ tabId: msg.tabId }),
+    useVariant: () => commands.use_variant({ set: msg.set, name: msg.name, variant: msg.variant }),
   }[msg.type];
   if (!run) return false;
   run().then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: err.message }));
   return true; // reply is async
 });
 chrome.action.setBadgeBackgroundColor({ color: IDLE_COLOR });
+
+// ---- side panel: one port per open panel. The port carries what the panel changed on a page (the Before hold and the
+// selection outline) so closing the panel, or the worker restarting, puts the page back. It needs no bridge.
+const NAME = /^[A-Za-z0-9_-]{1,40}$/;
+const outlineCss = (t) => {
+  const sel = t.fingerprint !== undefined ? '[data-pagefork-o]' : `[data-pagefork-c="${t.name}"]:not([data-pagefork-hidden]),[data-pagefork-r="${t.name}"]`;
+  return `${sel}{outline:2px solid #ff2d75!important;outline-offset:2px!important}`;
+};
+const panels = new Set(); // { tabId, url, held: [editId] | null, outline: { name } | { fingerprint } | null }
+const persistPanels = () =>
+  chrome.storage.session
+    .set({ panelState: Object.fromEntries([...panels].filter((p) => p.tabId !== undefined && (p.held || p.outline)).map((p) => [p.tabId, { url: p.url, held: p.held, outline: p.outline }])) })
+    .catch((err) => console.warn('panel state', err.message));
+// Back to what the page shows without the panel: outline off, held edits restored.
+async function releasePanel(p) {
+  const { tabId, url, held, outline } = p;
+  p.held = p.outline = null;
+  if (outline) {
+    if (outline.name === undefined || NAME.test(outline.name)) await css.remove(tabId, outlineCss(outline)).catch((err) => console.warn('removeCSS', err.message));
+    await panel.outline(tabId, null);
+  }
+  if (held) await panel.restore(tabId, url, held).catch((err) => console.warn('panel restore', err.message));
+}
+// Any port that existed before this worker started is dead: undo what it left on pages.
+const panelsReady = chrome.storage.session
+  .get('panelState')
+  .then(async ({ panelState = {} }) => {
+    for (const [tabId, s] of Object.entries(panelState)) await releasePanel({ tabId: Number(tabId), ...s });
+    await chrome.storage.session.set({ panelState: {} });
+  })
+  .catch((err) => console.warn('panel recovery', err.message));
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'panel') return;
+  const p = { held: null, outline: null };
+  panels.add(p);
+  let turn = panelsReady; // messages from one panel run in order, after recovery
+  port.onMessage.addListener((msg) => {
+    turn = turn.then(async () => {
+      try {
+        if (msg.ping) return;
+        if (msg.tab) {
+          await releasePanel(p);
+          Object.assign(p, { tabId: msg.tab.tabId, url: msg.tab.url });
+        } else if (p.tabId === undefined) return;
+        if (msg.url !== undefined && !msg.tab) p.url = msg.url; // same document, new address (history API)
+        if (msg.hold !== undefined) {
+          if (msg.hold) {
+            await panel.hold(p.tabId, p.url, msg.hold);
+            p.held = msg.hold;
+          } else {
+            await panel.restore(p.tabId, p.url, p.held);
+            p.held = null;
+          }
+        }
+        if (msg.outline !== undefined) {
+          const prev = p.outline;
+          p.outline = null;
+          if (prev) await css.remove(p.tabId, outlineCss(prev)).catch((err) => console.warn('removeCSS', err.message));
+          const t = msg.outline;
+          if (t && (t.fingerprint !== undefined || NAME.test(t.name ?? ''))) {
+            p.outline = t.fingerprint !== undefined ? { fingerprint: t.fingerprint } : { name: t.name };
+            await css.insert(p.tabId, outlineCss(p.outline)).catch((err) => console.warn('insertCSS', err.message));
+            await panel.outline(p.tabId, p.outline);
+          } else await panel.outline(p.tabId, null);
+        }
+      } catch (err) {
+        console.warn('panel', err.message);
+      }
+      persistPanels();
+    });
+  });
+  port.onDisconnect.addListener(() => {
+    panels.delete(p);
+    turn = turn.then(() => releasePanel(p)).then(persistPanels);
+  });
+});
 
 // Access just granted (the prompt may have closed the popup): reload open tabs that have saved edits, so they apply now.
 chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {

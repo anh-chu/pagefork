@@ -162,6 +162,15 @@ $('settings').onclick = (ev) => {
   ev.preventDefault();
   chrome.runtime.openOptionsPage();
 };
+// open() needs the click's user gesture: it is called before anything is awaited.
+$('openPanel').onclick = () =>
+  chrome.sidePanel.open({ windowId: tab.windowId }).then(
+    () => window.close(),
+    (e) => {
+      $('error').hidden = false;
+      $('error').textContent = e.message;
+    },
+  );
 chrome.permissions.onAdded.addListener(refresh);
 chrome.permissions.onRemoved.addListener(refresh);
 await refresh();
