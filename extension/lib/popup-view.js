@@ -1,3 +1,5 @@
+import { componentConfig } from './bundle.js';
+
 const short = (s, n = 70) => {
   const t = s.replace(/\s+/g, ' ').trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
@@ -7,7 +9,11 @@ const short = (s, n = 70) => {
 export function describeEdit(e) {
   if (e.note) return e.note;
   if (e.kind === 'html') return `Replace ${e.payload.selector}`;
-  if (e.kind === 'component') return `Component ${e.payload.name} (${e.payload.match.selector})`;
+  if (e.kind === 'component') {
+    const { name, match, level = 'restyle', variant } = e.payload;
+    const used = componentConfig(e.payload).level;
+    return level === 'restyle' && used === 'restyle' && !variant ? `Component ${name} (${match.selector})` : `Component ${name}: ${used}${variant ? `, variant ${variant}` : ''} (${match.selector})`;
+  }
   if (e.kind === 'css') return short(e.payload.css);
   return short(e.payload.code);
 }

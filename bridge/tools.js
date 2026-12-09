@@ -5,6 +5,12 @@ const persist = z.boolean().default(false).describe('also store the edit and rea
 const persistNoop = z.boolean().default(false).describe('accepted for uniformity; has no effect on this tool');
 const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit (* wildcard, e.g. https://*.example.com/* for every subdomain); default is the tab origin + path');
 const set = z.string().min(1).max(40).optional().describe('named set for a persisted edit (default "default"); saving into a set switches it on');
+const componentFields = z.strictObject({
+  css: z.string().min(1).max(200000).optional(),
+  template: z.string().min(1).max(200000).optional(),
+  level: z.enum(['restyle', 'reshape', 'replace']).optional(),
+  position: z.enum(['before', 'after', 'prepend', 'append']).optional(),
+});
 const note = z.string().min(1).max(200).optional().describe('one line saying what this persisted edit does, shown in the extension popup');
 
 export const INSTRUCTIONS =
@@ -31,16 +37,37 @@ export const TOOLS = [
   {
     name: 'set_component',
     description:
-      'Mark every element matching selector with data-pagefork-c="<name>" and keep marking re-rendered and newly added ones, with no debugger. Write css against [data-pagefork-c="<name>"]; it applies to all matches. 0 matches is fine (they may appear later).',
+      'Mark every element matching selector with data-pagefork-c="<name>" and keep marking re-rendered and newly added ones, with no debugger. Write css against [data-pagefork-c="<name>"]; it applies to all matches. 0 matches is fine (they may appear later). ' +
+      'level (default restyle) goes further. reshape inserts the template at position (before, after, prepend, append) relative to each match; the original is never moved. ' +
+      'replace renders the template once per match right after the original and hides the original; clicks and Enter/Space on the replacement are forwarded to it, and its text, disabled and aria-* are mirrored. ' +
+      'Template: one root element, inert (script, on* attributes and javascript: URLs are stripped), with slots {{text}}, {{attr:name}}, <pagefork-slot name="children"> and <pagefork-slot selector="...">. ' +
+      'Inserts carry data-pagefork-i="<name>" and replacements data-pagefork-r="<name>". replace is refused when a match is or contains input, select, textarea, [contenteditable] or a form-associated custom element (reshape and restyle are fine). ' +
+      'variants: {name: {css?, template?, level?, position?}} override the base fields; variant picks the one in use, and use_variant switches it live. ' +
+      'A selector that counts siblings (:last-child, :nth-*, +, ~) can stop matching once a sibling is inserted: anchor it on the parent instead.',
     shape: {
       tab,
       name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('component name: 1-40 letters, digits, - or _'),
       selector: z.string().min(1).max(1000).describe('CSS selector for the instances; prefer structure over hashed class names'),
       css: z.string().min(1).max(200000).describe('css written against [data-pagefork-c="<name>"]'),
+      level: z.enum(['restyle', 'reshape', 'replace']).default('restyle'),
+      template: z.string().min(1).max(200000).optional().describe('markup with one root element; required for reshape and replace'),
+      position: z.enum(['before', 'after', 'prepend', 'append']).optional().describe('required for reshape'),
+      variants: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), componentFields).optional().describe('named overrides of css, template, level and position'),
+      variant: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).optional().describe('the variant in use; a key of variants'),
       persist,
       pattern,
       set,
       note,
+    },
+  },
+  {
+    name: 'use_variant',
+    description: 'Switch which variant of a persisted component is in use. Applies live in every open tab the edit covers, with no reload, and is saved.',
+    shape: {
+      name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('component name'),
+      variant: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('a key of the component\'s variants'),
+      set: set.describe('the set the component is in (default "default")'),
+      persist: persistNoop,
     },
   },
   { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), persist, pattern, set, note } },

@@ -68,7 +68,8 @@ function editBox(row, index) {
     parts.push(el('div', { className: 'pair' }, [el('div', {}, field('Selector', f.selector)), el('div', {}, field('Replace', f.mode))]));
   }
   if (row.kind === 'component') parts.push(...field('Selector', f.selector));
-  parts.push(...field(LABEL[row.kind], f.code));
+  if (f.template) parts.push(el('div', { className: 'codes' }, [el('div', {}, field(LABEL[row.kind], f.code)), el('div', {}, field('Template', f.template))]));
+  else parts.push(...field(LABEL[row.kind], f.code));
   return el('div', { className: 'edit' }, parts);
 }
 
@@ -86,6 +87,8 @@ function makeRow(e) {
       selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
       mode,
       code: codeArea(e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
+      // components that reshape or replace (or carry a template) edit it as code next to the css
+      ...(e.kind === 'component' && (p.template !== undefined || (p.level ?? 'restyle') !== 'restyle') && { template: codeArea(p.template ?? '') }),
     },
   };
 }
@@ -94,10 +97,18 @@ function render() {
   $('edits').replaceChildren(...rows.map(editBox));
 }
 
+// An empty template field removes the key; variants and everything else stay as loaded.
+function componentPayload(orig, f, css) {
+  const { template: _, ...rest } = orig ?? {};
+  const template = f.template?.value;
+  const base = f.template && template === '' ? rest : f.template ? { ...rest, template } : orig;
+  return { ...base, match: { ...orig?.match, selector: f.selector.value.trim() }, css };
+}
+
 function collect() {
   return rows.map(({ id, kind, orig, fields: f }) => {
     const code = f.code.value;
-    const payload = kind === 'component' ? { ...orig, match: { ...orig?.match, selector: f.selector.value.trim() }, css: code } : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
+    const payload = kind === 'component' ? componentPayload(orig, f, code) : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
     return { ...(id && { id }), kind, pattern: f.pattern.value, note: f.note.value, payload };
   });
 }

@@ -96,9 +96,15 @@ export function createDaemon({
     },
     set_component: async (a) => {
       const tab = await target(a.tab);
-      const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, css: a.css, ...persisted(a, tab) });
+      const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, css: a.css, level: a.level, template: a.template, position: a.position, variants: a.variants, variant: a.variant, ...persisted(a, tab) });
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
+    },
+    use_variant: async (a) => {
+      const set = a.set ?? 'default';
+      const r = await call('use_variant', { name: a.name, variant: a.variant, set });
+      const head = `Component ${a.name} in set "${set}" now uses variant "${a.variant}"`;
+      return r.on ? `${head} (${r.tabs} open tab(s) updated)` : `${head}; the set is off, it applies when it is switched on`;
     },
     add_css: async (a) => {
       const tab = await target(a.tab);

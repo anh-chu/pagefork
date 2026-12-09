@@ -247,3 +247,28 @@ test('rpc rejects browser-style requests (Origin header or non-JSON content type
     assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'text/plain' }, body })).status, 404);
   });
 });
+
+test('set_component forwards level, template, position, variants and variant; use_variant reports the tabs updated or the set being off', async () => {
+  await withDaemon({}, async (d) => {
+    const seen = [];
+    const ext = fakeExtension({
+      port: d.port,
+      handler: (cmd, args) => {
+        if (cmd === 'list_tabs') return [{ id: 5, url: 'https://a.com/p', title: 'A' }];
+        seen.push([cmd, args]);
+        if (cmd === 'use_variant') return args.set === 'off' ? { on: false, tabs: 0 } : { on: true, tabs: 2 };
+        return { matched: 1 };
+      },
+    });
+    await ext.ready;
+    const variants = { compact: { css: 'a{}', template: '<b/>' } };
+    await d.rpc('set_component', { tab: 5, name: 'btn', selector: 'b', css: 'x{}', level: 'reshape', template: '<i/>', position: 'after', variants, variant: 'compact' });
+    const a = seen[0][1];
+    assert.deepEqual([a.level, a.template, a.position, a.variants, a.variant], ['reshape', '<i/>', 'after', variants, 'compact']);
+    assert.equal((await d.rpc('use_variant', { name: 'btn', variant: 'compact' })).text, 'Component btn in set "default" now uses variant "compact" (2 open tab(s) updated)');
+    assert.deepEqual(seen[1], ['use_variant', { name: 'btn', variant: 'compact', set: 'default' }]);
+    assert.equal((await d.rpc('use_variant', { name: 'btn', variant: 'compact', set: 'off' })).text, 'Component btn in set "off" now uses variant "compact"; the set is off, it applies when it is switched on');
+    assert.equal((await d.rpc('set_component', { tab: 5, name: 'btn', selector: 'b', css: 'x{}', variants: { a: { color: 'red' } } })).isError, true);
+    ext.stop();
+  });
+});

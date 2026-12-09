@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Replace fixture</title>
+<ul id="app"></ul>
+<script>
+  // An SPA that attaches its own click handler to each button, so a test sees whether a handler ran.
+  const hash = () => `css-${Math.random().toString(36).slice(2, 8)}`;
+  window.clicks = 0;
+  window.render = (n, label = 'Buy') => {
+    const app = document.getElementById('app');
+    app.innerHTML = Array.from({ length: n }, (_, i) => `<li class="${hash()}"><button class="${hash()}" data-id="${i}">${label}</button></li>`).join('');
+    for (const b of app.querySelectorAll('button')) b.addEventListener('click', () => (window.clicks += 1));
+  };
+  window.render(1000);
+</script>

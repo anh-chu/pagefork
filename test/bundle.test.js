@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBundle, parseBundle, previewBundle, freeName, checkPayload } from '../extension/lib/bundle.js';
+import { makeBundle, parseBundle, previewBundle, freeName, checkPayload, componentConfig } from '../extension/lib/bundle.js';
 import { createEditStore } from '../extension/edits.js';
 
 const mem = () => {
@@ -91,8 +91,35 @@ test('checkPayload: component needs a plain name, a selector, level restyle and 
   assert.match(ok({ ...COMPONENT, name: 'a"b' }), /name/);
   assert.match(ok({ ...COMPONENT, name: 'a b' }), /name/);
   assert.match(ok({ ...COMPONENT, match: {} }), /selector/);
-  assert.match(ok({ ...COMPONENT, level: 'replace' }), /level must be restyle/);
+  assert.match(ok({ ...COMPONENT, level: 'replace' }), /template/);
   assert.match(ok({ ...COMPONENT, css: '' }), /css/);
+  assert.match(ok({ ...COMPONENT, level: 'bogus' }), /level/);
+  assert.match(ok({ ...COMPONENT, level: 'reshape', template: '<b/>' }), /position/);
+  assert.match(ok({ ...COMPONENT, level: 'reshape', template: '<b/>', position: 'inside' }), /position/);
+  assert.equal(ok({ ...COMPONENT, level: 'reshape', template: '<b/>', position: 'after' }), null);
+  assert.equal(ok({ ...COMPONENT, level: 'replace', template: '<b/>' }), null);
+  assert.match(ok({ ...COMPONENT, variants: { 'a b': {} } }), /variant name/);
+  assert.match(ok({ ...COMPONENT, variants: { a: { color: 'red' } } }), /unknown field/);
+  assert.match(ok({ ...COMPONENT, variants: { a: { level: 'replace' } } }), /variant "a".*template/);
+  assert.match(ok({ ...COMPONENT, variants: { a: {} }, variant: 'b' }), /variant must be one of/);
+  assert.equal(ok({ ...COMPONENT, variants: { a: { level: 'replace', template: '<i/>' }, base: {} }, variant: 'a' }), null);
   assert.match(checkPayload('html', { selector: 'p' }), /html needs/);
   assert.equal(checkPayload('html', { selector: 'p', html: '<p/>' }), null);
+});
+
+test('componentConfig: variant fields replace the base fields, nothing merges', () => {
+  const p = { ...COMPONENT, level: 'reshape', template: '<b/>', position: 'after', variants: { v: { css: 'x{}', level: 'replace', template: '<i/>' }, base: {} } };
+  assert.deepEqual(componentConfig(p), { name: 'btn', selector: '#app > li > button', level: 'reshape', css: COMPONENT.css, template: '<b/>', position: 'after' });
+  assert.deepEqual(componentConfig(p, 'v'), { name: 'btn', selector: '#app > li > button', level: 'replace', css: 'x{}', template: '<i/>', position: 'after' });
+  assert.deepEqual(componentConfig({ ...p, variant: 'base' }), componentConfig(p));
+});
+
+test('a bundle with reshape, replace and variants round-trips through export and import', async () => {
+  const b = createEditStore(mem());
+  const payload = { ...COMPONENT, level: 'replace', template: '<button>{{text}}</button>', variants: { compact: { css: 'a{}' } }, variant: 'compact' };
+  await b.add({ pattern: P, kind: 'component', payload, set: 'S' });
+  const file = JSON.stringify(await b.exportSets(['S']));
+  const c = createEditStore(mem());
+  await c.importSets(file);
+  assert.deepEqual((await c.list())[0].payload, payload);
 });

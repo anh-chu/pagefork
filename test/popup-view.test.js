@@ -13,3 +13,11 @@ test('describeEdit: the note wins; otherwise a short line from the edit', () => 
 test('describeEdit: a component without a note names itself and its selector', () => {
   assert.equal(describeEdit({ kind: 'component', payload: { name: 'btn', match: { selector: '#app > li > button' }, level: 'restyle', css: 'x{}' } }), 'Component btn (#app > li > button)');
 });
+
+test('describeEdit: reshape and replace edits name their level and the variant in use', () => {
+  const base = { name: 'btn', match: { selector: '#app > li > button' }, css: 'x{}' };
+  assert.equal(describeEdit({ kind: 'component', payload: { ...base, level: 'reshape', template: '<i/>', position: 'after' } }), 'Component btn: reshape (#app > li > button)');
+  const replace = { ...base, level: 'restyle', variants: { compact: { level: 'replace', template: '<b/>' } }, variant: 'compact' };
+  assert.equal(describeEdit({ kind: 'component', payload: replace }), 'Component btn: replace, variant compact (#app > li > button)');
+  assert.equal(describeEdit({ kind: 'component', payload: { ...base, level: 'replace', template: '<b/>', variants: { a: {} }, variant: 'a' } }), 'Component btn: replace, variant a (#app > li > button)');
+});
