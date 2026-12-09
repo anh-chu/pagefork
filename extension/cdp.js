@@ -99,6 +99,8 @@ export async function setHtml(send, selector, html, mode = 'outer') {
   await send('DOM.setOuterHTML', { nodeId: phId, outerHTML: html });
 }
 
+export const DEBUGGER_BUSY_MSG = 'another extension or DevTools is using the debugger on this tab';
+
 // chrome.debugger wrapper: attach once per tab, forget on detach.
 export function createSessions(dbg) {
   const attached = new Set();
@@ -109,6 +111,12 @@ export function createSessions(dbg) {
     } catch (e) {
       // our own attach can outlive a service-worker restart; anything else is a real failure
       if (!/already attached/i.test(e.message)) throw e;
+      // another extension or DevTools holds the debugger when commands on it fail "not attached"
+      try {
+        await dbg.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '0', returnByValue: true });
+      } catch (probe) {
+        if (/not attached/i.test(probe.message)) throw new Error(DEBUGGER_BUSY_MSG);
+      }
     }
     attached.add(tabId);
   }

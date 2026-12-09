@@ -126,8 +126,10 @@ test('pixels: after is the replacement (blue), before the original (red); sample
   assert.deepEqual(await p.pixel(shotA), [0, 0, 255]);
   assert.deepEqual(await p.pixel(shotB), [255, 0, 0]);
   assert.match(a.rendered, /^<span/);
-  assert.doesNotMatch(a.rendered, /data-pagefork-(k|rid|o)/);
-  assert.match(a.rendered, /data-pagefork-r="btn"/);
+  assert.doesNotMatch(a.rendered, /data-pagefork-/);
+  assert.match(a.rendered, /^<span/);
+  assert.equal(a.view.dpr, await p.page.evaluate(() => devicePixelRatio));
+  assert.deepEqual([a.view.x, a.view.y], await p.page.evaluate(() => [scrollX, scrollY]));
   assert.doesNotMatch(b.original, /data-pagefork|style=""/);
 });
 

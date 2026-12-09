@@ -483,3 +483,19 @@ test('set_tokens reaches the extension with the persisted fields', async () => {
     assert.deepEqual(x.calls.find(([c]) => c === 'set_tokens')[1], { tabId: 7, tokens: { '--a': 'red' }, persist: true, pattern: 'https://a.com/p', url: 'https://a.com/p', set: 'brand' });
   });
 });
+
+test('export: the same capture failure twice for one component is listed once; the screenshot method is reported', async () => {
+  await withExporter({ capture_component: (a) => (a.id === 'e2' ? { present: true, count: 2, rendered: null, original: '<div></div>', before: PNG, after: PNG, method: 'captureVisibleTab', errors: ['screenshot: gone', 'screenshot: gone'] } : { present: false, count: 0, reason: 'x' }) }, async (d) => {
+    const r = await d.rpc('export_design_system', { set: 'brand', dir: path.join(tmp(), 'out') });
+    assert.equal(r.text.split('Capture problem: Card: screenshot: gone').length - 1, 1, r.text);
+    assert.match(r.text, /Screenshot method: captureVisibleTab/);
+  });
+});
+
+test('screenshot: the text names the method and the note; the file holds the image bytes', async () => {
+  await withExporter({ screenshot: () => ({ data: PNG, method: 'captureVisibleTab', note: 'visible area only; full page needs the debugger' }) }, async (d) => {
+    const r = await d.rpc('screenshot', { tab: 7, fullPage: true });
+    assert.ok(r.text.endsWith('method: captureVisibleTab (visible area only; full page needs the debugger)'), r.text);
+    assert.equal(fs.readFileSync(r.text.split('Saved ')[1].split('\n')[0]).toString('base64'), PNG);
+  });
+});

@@ -700,7 +700,7 @@ for (const [label, harness] of [['page world', (t) => open(t, DETECT)], ['isolat
     await p.page.evaluate(() => window.render());
     const again = await p.run({ detect: { minCount: 3 } });
     assert.deepEqual(clustersOf(again), clustersOf(r), 'same ids and counts after a re-render');
-    assert.deepEqual([btn.name, card.name, badge.name], ['button', 'div', 'span']);
+    assert.deepEqual([btn.name, card.name, badge.name], ['Button', 'Div', 'Span']);
     const two = await p.run({ detect: { minCount: 2 } });
     assert.equal(kind(two, 'em').count, 2);
     assert.match(btn.sampleHtml, /^<button/);
@@ -737,7 +737,7 @@ test('R2: after replace and reshape no cluster contains our own replacements, in
 });
 
 test('R2: 10,000 elements are detected within 1.5 s; limit cuts to the largest clusters; sampleHtml is cut to 2000 characters (measured number is printed)', { skip }, async (t) => {
-  const big = `<div class="big">${'<i>x</i>'.repeat(400)}</div>`;
+  const big = `<div class="big" style="border:1px solid #000">${'<i>x</i>'.repeat(400)}</div>`;
   const html = `<!doctype html><body>${'<div class="k"><h3>t</h3><p>p</p><span>s</span><button>b</button></div>'.repeat(2000)}${big.repeat(3)}</body>`;
   const p = await open(t, html);
   const n = await p.page.evaluate(() => document.querySelectorAll('*').length);
@@ -747,8 +747,9 @@ test('R2: 10,000 elements are detected within 1.5 s; limit cuts to the largest c
   assert.ok(ms < 1500, `${ms} ms`);
   const two = await p.run({ detect: { minCount: 3, limit: 2 } });
   assert.equal(two.clusters.length, 2);
-  assert.ok(two.clusters[0].count >= two.clusters[1].count);
+  assert.ok(two.clusters[0].weight > two.clusters[1].weight || (two.clusters[0].weight === two.clusters[1].weight && two.clusters[0].count >= two.clusters[1].count), 'ordered by weight, then count');
   const sample = r.clusters.find((c) => c.fingerprint.startsWith('div|') && c.sampleHtml.includes('class="big"'));
+  assert.ok(sample, 'the bordered .big div has visual weight, so it is reported');
   assert.equal(sample.sampleHtml.length, 2000);
   assert.ok(r.clusters.every((c) => c.sampleHtml.length <= 2000));
   assert.ok(sample.rect.width > 0);
@@ -766,7 +767,7 @@ test('selector derivation: a tag path that matches exactly the members is return
   const clusters = (await q.run({ detect: { minCount: 3 } })).clusters.filter((c) => c.fingerprint.startsWith('span|'));
   assert.equal(clusters.length, 2);
   assert.deepEqual(clusters.map((c) => c.selector), [null, null]);
-  assert.deepEqual(clusters.map((c) => c.name), ['span', 'span-2']);
+  assert.deepEqual(clusters.map((c) => c.name), ['Span', 'Span-2']);
 });
 
 for (const level of ['restyle', 'reshape', 'replace']) {
@@ -1156,4 +1157,115 @@ test('panel re-review 2: an outline by rule ids stays on the replacement a varia
   await p.run({ sync: [rule('<a class="rep">{{text}}</a>')] });
   await p.frames(2);
   assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-o]').length), 0, 'a cleared outline does not come back');
+});
+
+// ---- slice 6: ranking, naming and selectors on a MUI-like page
+const MUI = readFileSync(new URL('./fixtures/mui-grid.html', import.meta.url), 'utf8');
+const kindOf = (c) => /^<[^>]*data-t="([^"]+)"/.exec(c.sampleHtml)?.[1];
+const rankOf = (r, k) => r.clusters.findIndex((c) => kindOf(c) === k);
+const detectAll = (p) => p.run({ detect: { minCount: 3, limit: 100 } });
+
+test('R1: chip, both pills and the action buttons rank high; no svg descendants; no weightless wrappers; weight then count', { skip }, async (t) => {
+  const p = await open(t, MUI);
+  const r = await detectAll(p);
+  console.log(`# ranks: chip ${rankOf(r, 'chip')}, pill-flaky ${rankOf(r, 'pill-flaky')}, pill-fail ${rankOf(r, 'pill-fail')}, action ${rankOf(r, 'action')}`);
+  for (const k of ['chip', 'pill-flaky', 'pill-fail']) assert.ok(rankOf(r, k) >= 0 && rankOf(r, k) < 5, `${k} in the top 5 (rank ${rankOf(r, k)})`);
+  assert.ok(rankOf(r, 'action') >= 0 && rankOf(r, 'action') < 8, `actions in the top 8 (rank ${rankOf(r, 'action')}); the record lets R1 give way to 8`);
+  assert.ok(!r.clusters.some((c) => c.fingerprint.startsWith('path|')), 'no path cluster');
+  for (let i = 1; i < r.clusters.length; i++) {
+    const [a, b] = [r.clusters[i - 1], r.clusters[i]];
+    assert.ok(a.weight > b.weight || (a.weight === b.weight && a.count >= b.count), `order at ${i}`);
+  }
+  for (const c of r.clusters) {
+    assert.equal(typeof c.weight, 'number');
+    await p.run({ outline: { fingerprint: c.fingerprint } });
+    const m = await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => ({ inSvg: Boolean(e.parentElement.closest('svg')), role: e.getAttribute('role') ?? '', tag: e.localName, text: [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()), cls: e.className?.baseVal ?? e.className })));
+    assert.ok(m.length === c.count, `${c.name}: outline marks the members`);
+    assert.ok(m.every((e) => !e.inSvg), `${c.name}: no member inside an svg`);
+    if (c.weight === 0) assert.ok(m.every((e) => e.role || /^(button|a|input|select|textarea|summary)$/.test(e.tag)), `${c.name}: weightless clusters are interactive or have a role`);
+  }
+  await p.run({ outline: null });
+  // MuiBox wrappers have no weight, no role and are not interactive
+  assert.ok(!r.clusters.some((c) => /^div\|\|/.test(c.fingerprint) && c.weight === 0));
+});
+
+test('R2: names come from a stable class, the role or the tag; unique, valid and stable across re-renders', { skip }, async (t) => {
+  const p = await open(t, MUI);
+  const r = await detectAll(p);
+  const names = r.clusters.map((c) => c.name);
+  assert.equal(r.clusters[rankOf(r, 'chip')].name, 'Chip');
+  assert.deepEqual(['pill-flaky', 'pill-fail'].map((k) => r.clusters[rankOf(r, k)].name).sort(), ['StatusPill', 'StatusPill-2']);
+  assert.equal(r.clusters[rankOf(r, 'action')].name, 'IconButton');
+  assert.ok(names.some((n) => /^DataGridCell/.test(n)), `grid cells are named from MuiDataGrid-cell: ${names.join()}`);
+  assert.ok(names.every((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)), names.join());
+  assert.equal(new Set(names).size, names.length);
+  const sig = (x) => x.clusters.map((c) => [c.id, c.name, c.count, c.selector]);
+  for (let i = 0; i < 3; i++) {
+    await p.page.evaluate(() => window.render());
+    assert.deepEqual(sig(await detectAll(p)), sig(r), `render ${i + 1}`);
+  }
+});
+
+test('R3: stable class tokens give exact selectors; hashed ones never appear', { skip }, async (t) => {
+  const p = await open(t, MUI);
+  const r = await detectAll(p);
+  const chip = r.clusters[rankOf(r, 'chip')];
+  const act = r.clusters[rankOf(r, 'action')];
+  assert.equal(chip.selector, 'button.MuiChip-root');
+  assert.equal(act.selector, 'button.MuiIconButton-root');
+  for (const [c, k] of [[chip, 'chip'], [act, 'action']]) {
+    const same = await p.page.evaluate(([sel, key]) => { const a = [...document.querySelectorAll(sel)]; const b = [...document.querySelectorAll(`[data-t="${key}"]`)]; return a.length === b.length && a.every((e) => b.includes(e)); }, [c.selector, k]);
+    assert.ok(same, `${k} selector matches exactly its members`);
+  }
+  for (const c of r.clusters) {
+    assert.ok(!/css-|sc-|jsx-/.test(c.selector ?? ''), `${c.name}: ${c.selector}`);
+    if (c.selector) assert.equal(await p.page.evaluate((s) => document.querySelectorAll(s).length, c.selector), c.count, `${c.name} selector is exact`);
+  }
+  for (const k of ['pill-flaky', 'pill-fail']) {
+    const c = r.clusters[rankOf(r, k)];
+    assert.ok(c.selector === null || (await p.page.evaluate((s) => document.querySelectorAll(s).length, c.selector)) === c.count);
+  }
+});
+
+test('stableToken and names: derived inside the serialised function', { skip }, async (t) => {
+  const p = await open(t, `<!doctype html><style>.w{display:block;border:1px solid #000;padding:2px}</style><div id="a"></div>`);
+  const detectNames = async (cls, extra = '', n = 3) => {
+    await p.page.evaluate(([c, e, k]) => { document.getElementById('a').innerHTML = Array.from({ length: k }, () => `<div class="w ${c}" ${e}>x</div>`).join(''); }, [cls, extra, n]);
+    return (await p.run({ detect: { minCount: 3 } })).clusters.map((c) => [c.name, c.selector]);
+  };
+  const stable = ['MuiChip-root', 'MuiChip-colorCatGrayA600', 'btn-primary', 'svg-inline--fa', 'KuiDataValue-root'];
+  const hashed = ['css-1a2b3c', 'css-0', 'sc-xyz', 'jsx-123', 'c-k3j9x0', 'c-abcdef', 'k008qs', '12345', 'bdfBwQ', 'a', 'md:flex'];
+  for (const s of stable) assert.ok((await detectNames(s))[0][1]?.includes(`.${s}`), `${s} is stable`);
+  for (const s of hashed) assert.ok(!((await detectNames(s))[0][1] ?? '').includes('.'), `${s} is hashed: no class selector`);
+  assert.equal((await detectNames('MuiChip-root'))[0][0], 'Chip');
+  assert.equal((await detectNames('btn btn-primary'))[0][0], 'BtnPrimary');
+  assert.equal((await detectNames('css-abc12', 'role="button"'))[0][0], 'Button');
+  assert.equal((await detectNames('css-abc12', 'role="gridcell"'))[0][0], 'Gridcell');
+  assert.equal((await detectNames('css-abc12'))[0][0], 'Div');
+  const long = `Long${'Abc'.repeat(20)}`;
+  const nm = (await detectNames(long))[0][0];
+  assert.ok(nm.length <= 36 && `${nm}-12`.length <= 40);
+});
+
+test('direct text: only non-blank own text counts as weight', { skip }, async (t) => {
+  const p = await open(t, '<!doctype html><div id="a"></div>');
+  const names = async (inner) => {
+    await p.page.evaluate((h) => { document.getElementById('a').innerHTML = h; }, inner);
+    return (await p.run({ detect: { minCount: 3 } })).clusters.filter((c) => c.fingerprint.startsWith('div|')).length;
+  };
+  assert.equal(await names('<div> </div>'.repeat(3)), 0, 'U+00A0 alone');
+  assert.equal(await names('<div> \n</div>'.repeat(3)), 0, 'spaces and a newline');
+  assert.equal(await names('<div><b>text</b></div>'.repeat(3)), 0, 'text in a child does not count for the parent');
+  assert.equal(await names('<div>text</div>'.repeat(3)), 1, 'own text counts');
+});
+
+test('detect output is identical with component css on marked members and with the panel outline', { skip }, async (t) => {
+  const p = await open(t, MUI);
+  const before = (await detectAll(p)).clusters.map((c) => [c.id, c.count, c.weight, c.name]);
+  const chip = (await detectAll(p)).clusters.find((c) => kindOf(c) === 'chip');
+  await p.page.addStyleTag({ content: '[data-pagefork-c]{background:rgb(1,2,3)!important;border:5px solid red!important;border-radius:20px!important;box-shadow:0 0 4px red!important;outline:3px solid blue!important}[data-pagefork-o]{outline:2px solid green!important}' });
+  await p.run({ sync: [{ id: 'e1', name: 'x', fingerprint: chip.fingerprint }] });
+  await p.run({ outline: { fingerprint: chip.fingerprint } });
+  const after = (await detectAll(p)).clusters.map((c) => [c.id, c.count, c.weight, c.name]);
+  assert.deepEqual(after, before);
 });

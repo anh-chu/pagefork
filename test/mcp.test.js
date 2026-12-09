@@ -13,7 +13,7 @@ const tabs = [{ id: 5, url: 'https://a.com/p', title: 'A' }];
 const handler = (cmd) => {
   if (cmd === 'list_tabs') return tabs;
   if (cmd === 'run_js') return { value: { a: 1 } };
-  if (cmd === 'screenshot') return Buffer.from('jpeg-bytes').toString('base64');
+  if (cmd === 'screenshot') return { data: Buffer.from('jpeg-bytes').toString('base64'), method: 'debugger' };
   throw new Error('Error: boom');
 };
 
@@ -73,9 +73,9 @@ test('run_js round-trips; page error is isError with the message', async () => {
     assert.equal(text(bad), 'Error: boom');
     const shot = await client.callTool({ name: 'screenshot', arguments: { tab: 5 } });
     assert.ok(!shot.isError);
-    assert.match(text(shot), /^https:\/\/a\.com\/p\nSaved .*tab5-\d+\.jpg$/);
+    assert.match(text(shot), /^https:\/\/a\.com\/p\nSaved .*tab5-\d+\.jpg\nmethod: debugger$/);
     assert.deepEqual(shot.content[1], { type: 'image', data: Buffer.from('jpeg-bytes').toString('base64'), mimeType: 'image/jpeg' });
-    assert.equal(fs.readFileSync(text(shot).split('Saved ')[1], 'utf8'), 'jpeg-bytes');
+    assert.equal(fs.readFileSync(text(shot).split('Saved ')[1].split('\n')[0], 'utf8'), 'jpeg-bytes');
     const none = await client.callTool({ name: 'list_tabs', arguments: {} });
     assert.equal(JSON.parse(text(none))[0].id, 5);
   } finally {
