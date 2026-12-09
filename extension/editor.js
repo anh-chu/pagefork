@@ -67,7 +67,7 @@ function editBox(row, index) {
   if (row.kind === 'html') {
     parts.push(el('div', { className: 'pair' }, [el('div', {}, field('Selector', f.selector)), el('div', {}, field('Replace', f.mode))]));
   }
-  if (row.kind === 'component') parts.push(...field('Selector', f.selector));
+  if (row.kind === 'component') parts.push(...(f.fingerprint ? field('Fingerprint', f.fingerprint) : field('Selector', f.selector)));
   if (f.template) parts.push(el('div', { className: 'codes' }, [el('div', {}, field(LABEL[row.kind], f.code)), el('div', {}, field('Template', f.template))]));
   else parts.push(...field(LABEL[row.kind], f.code));
   return el('div', { className: 'edit' }, parts);
@@ -85,6 +85,7 @@ function makeRow(e) {
       pattern: el('input', { value: e.pattern ?? '', placeholder: 'https://*.example.com/*', spellcheck: false }),
       note: el('input', { value: e.note ?? '', maxLength: 200 }),
       selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
+      ...(p.match?.fingerprint !== undefined && { fingerprint: el('input', { value: p.match.fingerprint, readOnly: true, spellcheck: false }) }),
       mode,
       code: codeArea(e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
       // components that reshape or replace (or carry a template) edit it as code next to the css
@@ -102,7 +103,7 @@ function componentPayload(orig, f, css) {
   const { template: _, ...rest } = orig ?? {};
   const template = f.template?.value;
   const base = f.template && template === '' ? rest : f.template ? { ...rest, template } : orig;
-  return { ...base, match: { ...orig?.match, selector: f.selector.value.trim() }, css };
+  return { ...base, match: f.fingerprint ? orig.match : { ...orig?.match, selector: f.selector.value.trim() }, css };
 }
 
 function collect() {

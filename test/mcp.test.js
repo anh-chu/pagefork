@@ -40,11 +40,15 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.match(client.getInstructions(), /data-pagefork-sets/);
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'use_set', 'use_variant'],
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'detect_components', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'use_set', 'use_variant'],
     );
     const sc = tools.find((x) => x.name === 'set_component').inputSchema.properties;
     assert.deepEqual([sc.level.enum, sc.position.enum], [['restyle', 'reshape', 'replace'], ['before', 'after', 'prepend', 'append']]);
     assert.ok(sc.template && sc.variants && sc.variant);
+    assert.deepEqual([sc.fingerprint.maxLength, sc.fingerprint.type], [10000, 'string']);
+    assert.equal(tools.find((x) => x.name === 'set_component').inputSchema.required.includes('selector'), false);
+    const dc = tools.find((x) => x.name === 'detect_components').inputSchema.properties;
+    assert.deepEqual([dc.minCount.default, dc.limit.default], [3, 30]);
     for (const name of ['set_html', 'set_component', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab', 'use_variant']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);

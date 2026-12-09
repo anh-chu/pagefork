@@ -4,13 +4,18 @@
 // chrome.* calls. chrome.scripting serialises this ONE function by toString into the page's isolated world, so it
 // must not reference anything outside itself.
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
+// { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
+// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] };
 // { sync: [rule] } replaces the saved rules (unsaved live ones stay); { live: rule } adds an unsaved rule.
-// rule = { id, name, selector, level?, template?, position? }. sync and live return { count, skipped }.
+// rule = { id, name, selector | fingerprint, level?, template?, position? }. sync and live return { count, skipped }.
+// A fingerprint is built from the tag, the ARIA role, the child tag shape to depth 2 and a few computed styles; never
+// from text, ids, classes or data-*. Detection and matching use the same function, so they always agree.
 export function pageforkComponents(msg) {
   const MARK = 'data-pagefork-c'; // on matched originals
   const REP = 'data-pagefork-r'; // root of a replacement (value: component name)
   const INS = 'data-pagefork-i'; // root of a reshape insert
   const KEY = 'data-pagefork-k'; // render key: what the node was rendered from
+  const RID = 'data-pagefork-rid'; // id of the rule a replacement or insert was rendered for
   const HID = 'data-pagefork-hidden'; // on hidden originals; value: the inline display it had before
   const RT = 'data-pagefork-rt'; // on <html>: generation of the newest runtime world
   const OURS = `[${REP}],[${INS}],[${KEY}]`; // KEY outlives a page stripping the root marker, so a stripped node is still ours
@@ -50,6 +55,145 @@ export function pageforkComponents(msg) {
     return false;
   };
 
+  // ---- fingerprints: one definition for detection and matching. No world state.
+  const PROPS = [
+    'display', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius',
+    'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
+    'border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style',
+    'font-size', 'font-weight', 'background-color', 'color',
+  ];
+  const ROLE = { button: 'button', nav: 'navigation', ul: 'list', ol: 'list', li: 'listitem', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading', main: 'main', header: 'banner', footer: 'contentinfo', img: 'img', table: 'table', form: 'form' };
+  const roleOf = (el) => el.getAttribute('role')?.trim() || (el.localName === 'a' && el.hasAttribute('href') ? 'link' : Object.hasOwn(ROLE, el.localName) ? ROLE[el.localName] : '');
+  // Child tags down to depth d, skipping our own inserts (a reshape prepend/append puts them inside the original).
+  const shape = (el, d) => {
+    if (!d) return '';
+    let s = '';
+    for (const c of el.children) {
+      if (c.matches(OURS)) continue;
+      const k = shape(c, d - 1);
+      s += `${c.localName}${k ? `(${k})` : ''},`;
+    }
+    return s;
+  };
+  const tagOf = (f) => f.slice(0, f.indexOf('|'));
+  const rk = (r) => `${r.id}\u0001${r.fingerprint}`; // fingerprint membership is per rule: a new rule never inherits another's members
+  // null for an element that is not visible or has no size.
+  const fpRaw = (el) => {
+    if (!el.checkVisibility({ visibilityProperty: true })) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const cs = getComputedStyle(el);
+    return [el.localName, roleOf(el), shape(el, 2), ...PROPS.map((p) => cs.getPropertyValue(p))].join('|');
+  };
+  // Fingerprints of els as the elements are by nature: our own marks (and the css keyed on them) and the display:none
+  // on hidden originals change computed styles, so both are taken away for the read and put back. Page transitions
+  // would otherwise still be running towards the styled value, so they are switched off for the read too.
+  // ponytail: the page's own MutationObservers see this churn; it costs one read per pass over the unmatched
+  // same-tag elements (1.6-1.8 s with 10,000 of them). Upgrade path: cache per element, re-read only mutated subtrees.
+  const readFingerprints = (els) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('*,*::before,*::after{transition:none!important;animation:none!important}');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    const marks = [...document.querySelectorAll(`[${MARK}]`)].map((e) => [e, e.getAttribute(MARK)]);
+    for (const [e] of marks) e.removeAttribute(MARK);
+    const hid = [...document.querySelectorAll(`[${HID}]`)].map((e) => [e, e.style.getPropertyValue('display'), e.style.getPropertyPriority('display')]);
+    for (const [e] of hid) {
+      const prior = e.getAttribute(HID);
+      const m = /^(.*?)\s*!(important)\s*$/.exec(prior);
+      if (!prior) e.style.removeProperty('display');
+      else e.style.setProperty('display', m ? m[1] : prior, m ? 'important' : '');
+    }
+    const out = new Map();
+    try {
+      for (const el of els) out.set(el, fpRaw(el));
+    } finally {
+      for (const [e, v, p] of hid) (v ? e.style.setProperty('display', v, p) : e.style.removeProperty('display'));
+      for (const [e, v] of marks) e.setAttribute(MARK, v);
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sheet);
+    }
+    return out;
+  };
+  // What the page shows now (a restyle rule may hide an element): fingerprints are read with our marks off, so this is checked after.
+  const shownNow = (e) => {
+    const r = e.getBoundingClientRect();
+    return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.height > 0;
+  };
+  const withTag = (tag) => [...document.getElementsByTagName(tag)].filter((e) => !e.closest(OURS));
+  const byFingerprint = (f) => {
+    const read = readFingerprints(withTag(tagOf(f)).filter((e) => !e.hasAttribute(HID))); // a hidden original belongs to its replacement's rule
+    return [...read].filter(([e, v]) => v === f && shownNow(e)).map(([e]) => e);
+  };
+  // Takes back the records our own churn queued, unless the page made one as well (then a pass is due).
+  const settleChurn = () => {
+    const S = globalThis.__pageforkComponents;
+    const recs = S?.observer?.takeRecords() ?? [];
+    const page = recs.some((r) => !(r.type === 'attributes' && (r.attributeName === MARK || (r.attributeName === 'style' && r.target.hasAttribute(HID)))));
+    if (page) S.schedule?.();
+  };
+
+  if (msg.detect !== undefined) {
+    const { minCount = 3, limit = 30 } = msg.detect;
+    if (!document.body) return { clusters: [] };
+    const els = [...document.body.querySelectorAll('*')].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`));
+    const read = readFingerprints(els);
+    // Fingerprints are read with our marks off; what the page shows now (a restyle rule may hide a member) decides what is reported.
+    for (const [e, f] of read) {
+      if (f !== null && !shownNow(e)) read.set(e, null);
+    }
+    const groups = new Map();
+    for (const [e, f] of read) {
+      if (f === null) continue;
+      if (!groups.has(f)) groups.set(f, []);
+      groups.get(f).push(e);
+    }
+    settleChurn();
+    const big = [...groups].filter(([, m]) => m.length >= minCount).sort((a, b) => b[1].length - a[1].length).slice(0, limit);
+    const taken = new Map();
+    const exact = (sel, members) => {
+      let hit;
+      try {
+        hit = [...document.querySelectorAll(sel)]; // unfiltered: a selector that also reaches our replacements or hidden originals is not exact
+      } catch {
+        return false;
+      }
+      return hit.length === members.length && hit.every((e) => members.includes(e));
+    };
+    const clusters = big.map(([f, members]) => {
+      const first = members[0];
+      const base = (roleOf(first) || first.localName).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'component';
+      const n = (taken.get(base) ?? 0) + 1;
+      taken.set(base, n);
+      // A tag path (tag names only, never classes or ids) that matches the members and nothing else, if there is one.
+      const explicit = first.getAttribute('role')?.trim();
+      const last = [first.localName, ...(explicit ? [`${first.localName}[role="${explicit.replace(/["\\]/g, '\\$&')}"]`] : [])];
+      const path = [first.parentElement, first.parentElement?.parentElement].map((e) => e?.localName);
+      const tries = [...last, ...last.map((l) => `${path[0]}>${l}`), ...last.map((l) => `${path[1]}>${path[0]}>${l}`)].filter((s) => !s.startsWith('undefined') && !s.includes('>undefined'));
+      const rect = first.getBoundingClientRect();
+      return {
+        id: hash([f]).toString(36),
+        name: n === 1 ? base : `${base}-${n}`,
+        count: members.length,
+        fingerprint: f,
+        selector: tries.find((s) => exact(s, members)) ?? null,
+        sampleHtml: first.outerHTML.slice(0, 2000),
+        rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+      };
+    });
+    return { clusters };
+  }
+
+  if (msg.checkFingerprint !== undefined) {
+    for (const t of msg.templates ?? []) {
+      const p = parseTemplate(t);
+      if (p.error) return { templateError: p.error };
+    }
+    const found = byFingerprint(msg.checkFingerprint);
+    let forms = 0;
+    for (const el of found) if (isForm(el)) forms += 1;
+    return { count: found.length, forms };
+  }
+
   if (msg.check !== undefined) {
     let found;
     try {
@@ -66,7 +210,7 @@ export function pageforkComponents(msg) {
     return { count: found.length, forms };
   }
 
-  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set() });
+  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null });
   S.gen = performance.timeOrigin + performance.now();
   const stamp = () => document.documentElement?.setAttribute(RT, String(S.gen));
 
@@ -166,6 +310,7 @@ export function pageforkComponents(msg) {
       }
     }
     root.setAttribute(r.level === 'replace' ? REP : INS, r.name);
+    if (r.id !== undefined) root.setAttribute(RID, r.id);
     return root;
   };
 
@@ -202,7 +347,42 @@ export function pageforkComponents(msg) {
     if (html && !html.hasAttribute(RT)) stamp();
     const want = new Map();
     let skipped = 0;
-    for (const r of [...S.saved, ...S.live]) {
+    const rules = [...S.saved, ...S.live];
+    // Fingerprint rules: elements that matched before stay matched without a read; only new or re-rendered ones are read.
+    // ponytail: membership is sticky, so an element whose real style changes (hover, focus, an animation) stays matched
+    // until it is replaced, and the page cannot flash a replaced original back. Upgrade path: re-read on class/style mutations.
+    const heldBack = [];
+    let unmatched = 0;
+    const fpRules = rules.filter((r) => r.fingerprint !== undefined);
+    const fps = [...new Set(fpRules.map(rk))];
+    const fpOf = new Map(fpRules.map((r) => [rk(r), r.fingerprint]));
+    const fpFound = new Map(fps.map((k) => [k, []]));
+    if (fps.length) {
+      const tags = new Set(fpRules.map((r) => tagOf(r.fingerprint)));
+      const cands = [...tags].flatMap(withTag);
+      const known = (el) => fps.some((f) => S.fpm.get(f)?.has(el));
+      // An original hidden by another rule is that rule's: it is not taken over unless this fingerprint's own rule holds it
+      // (known, or paired with a replacement of that rule's name, as after a newer world took over).
+      const ids = new Set(fpRules.map((r) => String(r.id)));
+      const theirs = (el) => el.hasAttribute(HID) && !known(el) && !ids.has(el.nextElementSibling?.getAttribute(RID));
+      for (const el of cands) if (theirs(el)) heldBack.push(el);
+      const fresh = cands.filter((el) => !known(el) && !theirs(el));
+      if (fresh.length) {
+        for (const [el, v] of readFingerprints(fresh)) {
+          const keys = v === null || (!el.hasAttribute(HID) && !shownNow(el)) ? [] : fps.filter((k) => fpOf.get(k) === v);
+          if (!keys.length) {
+            unmatched += 1;
+            continue;
+          }
+          for (const k of keys) {
+            if (!S.fpm.has(k)) S.fpm.set(k, new WeakSet());
+            S.fpm.get(k).add(el);
+          }
+        }
+      }
+      for (const el of cands) for (const k of fps) if (el.localName === tagOf(fpOf.get(k)) && S.fpm.get(k)?.has(el)) fpFound.get(k).push(el);
+    }
+    for (const r of rules) {
       const level = r.level ?? 'restyle';
       let t = null;
       if (level !== 'restyle') {
@@ -211,7 +391,7 @@ export function pageforkComponents(msg) {
       }
       let found;
       try {
-        found = document.querySelectorAll(r.selector); // a bad selector (imported, edited) must not stop the others
+        found = r.fingerprint !== undefined ? fpFound.get(rk(r)) : document.querySelectorAll(r.selector); // a bad selector (imported, edited) must not stop the others
       } catch {
         continue;
       }
@@ -256,7 +436,11 @@ export function pageforkComponents(msg) {
         hidden.add(el);
       }
     }
-    for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) n.remove();
+    let removed = false;
+    for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) {
+      n.remove();
+      removed = true;
+    }
     for (const el of document.querySelectorAll(`[${HID}]`)) if (!hidden.has(el)) unhideEl(el);
     // An original the page detached is out of the document sweep above but stays ours to unhide when it comes back.
     for (const el of S.hid) {
@@ -278,10 +462,13 @@ export function pageforkComponents(msg) {
       if (r.attributeName === RT) return t === html && t.getAttribute(RT) === String(S.gen);
       return false;
     };
+    // A fresh element read while a stale replacement sat beside it (a :last-child rule, say) may have been misread, and one
+    // held back for another rule's hiding may have been released above: read them once more. Bounded: the next pass has neither.
+    const again = (removed && unmatched > 0) || heldBack.some((e) => !e.hasAttribute(HID));
     const foreign = S.observer ? S.observer.takeRecords().some((r) => !ours(r)) : false;
     S.passes += 1;
     S.skipped = skipped;
-    if (foreign) schedule();
+    if (foreign || again) schedule();
     return want.size;
   };
   // At most one pass per frame; the timer covers hidden tabs, where requestAnimationFrame pauses.
@@ -290,6 +477,8 @@ export function pageforkComponents(msg) {
     S.raf = requestAnimationFrame(pass);
     S.timer = setTimeout(pass, 200);
   };
+
+  S.schedule = schedule;
 
   // Clicks and Enter/Space on a replacement go to its hidden original, so the page's own handlers run exactly once.
   // The keys are handled here (default prevented) because native keyboard activation of the replacement would click
@@ -309,6 +498,12 @@ export function pageforkComponents(msg) {
 
   if (msg.sync) S.saved = msg.sync;
   if (msg.live) S.live.push({ id: `live:${(S.n += 1)}`, ...msg.live });
+  const fpKey = JSON.stringify([...S.saved, ...S.live].map((r) => [r.id, r.fingerprint ?? null]));
+  if (fpKey !== S.fpKey) {
+    S.fpKey = fpKey; // the rule list changed: a fingerprint no rule wants any more is forgotten; the others keep their members
+    const wanted = new Set([...S.saved, ...S.live].filter((r) => r.fingerprint !== undefined).map(rk));
+    for (const f of S.fpm.keys()) if (!wanted.has(f)) S.fpm.delete(f);
+  }
   stamp();
   if (!S.saved.length && !S.live.length) {
     pass(); // no rules left: take every mark, insert and replacement away, and go

@@ -13,7 +13,7 @@ const isComponent = (e) => e.kind === 'component';
 // Components carry variants: what the page gets is the effective config (the base with the variant in use laid over it).
 const cssOf = (e) => (isComponent(e) ? componentConfig(e.payload).css : e.payload.css);
 // What the in-page runtime needs of a config (defined fields only).
-const liveOf = (c) => Object.fromEntries(['name', 'selector', 'level', 'template', 'position'].map((k) => [k, c[k]]).filter(([, v]) => v !== undefined));
+const liveOf = (c) => Object.fromEntries(['name', 'selector', 'fingerprint', 'level', 'template', 'position'].map((k) => [k, c[k]]).filter(([, v]) => v !== undefined));
 const ruleOf = (e) => ({ id: e.id, ...liveOf(componentConfig(e.payload)) });
 const configs = (p) => [componentConfig(p), ...Object.keys(p.variants ?? {}).map((v) => componentConfig(p, v))];
 
@@ -170,14 +170,15 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       await withSend(a.tabId, (send) => setHtml(send, a.selector, a.html, a.mode));
       return remember(a, 'html', { selector: a.selector, html: a.html, mode: a.mode });
     },
-    // Marks every element the selector matches (and keeps marking re-rendered ones) so css can style them as a component.
+    // Marks every element the selector (or fingerprint) matches (and keeps marking re-rendered ones) so css can style them as a component.
     // Levels reshape and replace also insert or render the template; replace is refused on form controls.
     set_component: async (a) => {
+      if ((a.selector === undefined) === (a.fingerprint === undefined)) throw new Error('set_component needs exactly one of selector or fingerprint');
       await needAccess(a.tabId);
       await tabs.wake(a.tabId);
       const payload = {
         name: a.name,
-        match: { selector: a.selector },
+        match: a.fingerprint !== undefined ? { fingerprint: a.fingerprint } : { selector: a.selector },
         level: a.level ?? 'restyle',
         css: a.css,
         ...(a.template !== undefined && { template: a.template }),
@@ -189,7 +190,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       if (bad) throw new Error(`Invalid component: ${bad}`);
       const all = configs(payload);
       const templates = all.filter((c) => c.level !== 'restyle').map((c) => c.template);
-      const check = await runtime.run(a.tabId, { check: a.selector, ...(templates.length && { templates }) });
+      const check = await runtime.run(a.tabId, { ...(a.fingerprint !== undefined ? { checkFingerprint: a.fingerprint } : { check: a.selector }), ...(templates.length && { templates }) });
       if (check?.error) throw new Error(`Invalid selector ${a.selector}: ${check.error}`);
       if (check?.templateError) throw new Error(`Invalid template: ${check.templateError}`);
       if (all.some((c) => c.level === 'replace') && check?.forms > 0) {
@@ -203,6 +204,14 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       await css.insert(a.tabId, effective.css);
       if (!a.persist) await runtime.run(a.tabId, { live: liveOf(effective) });
       return { matched: check?.count ?? 0, ...(await remember(a, 'component', payload)) };
+    },
+    // Groups the page's visible elements into likely components by structural fingerprint. Runs in the page, no debugger.
+    detect_components: async ({ tabId, minCount, limit }) => {
+      await needAccess(tabId);
+      await tabs.wake(tabId);
+      const r = await runtime.run(tabId, { detect: { minCount, limit } });
+      if (!r?.clusters) throw new Error('Detection returned nothing: the page did not answer');
+      return r;
     },
     // Switch the variant in use; every open tab the edit covers changes at once, no reload.
     use_variant: (a) => {

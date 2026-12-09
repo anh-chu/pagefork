@@ -86,6 +86,7 @@ function rig(seedEdits = []) {
   let live = 0;
   let checkCount = 0;
   let checkExtra = {};
+  let detected = [];
   const stamps = [];
   const blocked = [];
   const c = createCommands({
@@ -93,7 +94,7 @@ function rig(seedEdits = []) {
     marks: quietMarks,
     access: allowAll,
     tabs: { list: async () => openTabs, url: async (id) => openTabs.find((t) => t.id === id)?.url ?? '', reload: async (id) => log.push(['reload', id]), wake: async (id) => log.push(['wake', id]), matching: async (p) => openTabs.filter((t) => t.url.startsWith(p.replace('*', ''))) },
-    runtime: { run: async (id, msg) => (log.push(['run', id, msg]), msg.check === undefined ? { count: 0 } : checkCount === 'bad' ? { error: 'not a selector' } : { count: checkCount, ...checkExtra }) },
+    runtime: { run: async (id, msg) => (log.push(['run', id, msg]), msg.detect ? { clusters: detected } : msg.check === undefined && msg.checkFingerprint === undefined ? { count: 0 } : checkCount === 'bad' ? { error: 'not a selector' } : { count: checkCount, ...checkExtra }) },
     css: { insert: async (id, css) => log.push(['insert', id, css]), remove: async (id, css) => log.push(['remove', id, css]) },
     sessions: { send: async () => (log.push(['attach']), send) },
     marks: { ...quietMarks, touch: async (id) => void log.push(['touch', id]), live: async () => live },
@@ -101,7 +102,7 @@ function rig(seedEdits = []) {
     access: { has: async (url) => !blocked.some((b) => url.startsWith(b)) },
     warn: (...a) => log.push(['warn', ...a]),
   });
-  return { store, c, log, cdp, stamps, openTabs, setCheck: (n) => (checkCount = n), setCheckExtra: (o) => (checkExtra = o), setLive: (n) => (live = n), block: (prefix) => blocked.push(prefix) };
+  return { store, c, log, cdp, stamps, openTabs, setCheck: (n) => (checkCount = n), setCheckExtra: (o) => (checkExtra = o), setDetected: (d) => (detected = d), setLive: (n) => (live = n), block: (prefix) => blocked.push(prefix) };
 }
 
 test('run_js, get_html and set_html wake a discarded tab before attaching', async () => {
@@ -606,7 +607,7 @@ test('saveSet keeps edits saved into the set after the editor loaded it', async 
 // ---- component edits (in-page runtime, no debugger)
 const CP = (css = '[data-pagefork-c="btn"]{color:red}', selector = '#app > button') => ({ name: 'btn', match: { selector }, level: 'restyle', css });
 const runs = (log) => log.filter((l) => l[0] === 'run');
-const syncOf = (l) => l[2].sync?.map((r) => r.selector);
+const syncOf = (l) => l[2].sync?.map((r) => r.selector ?? r.fingerprint);
 
 test('set_component: persist stores the component edit and applies it at once; 0 matches is success', async () => {
   const { c, log, store } = rig();
@@ -1004,4 +1005,77 @@ test('use_variant R5: overlapping switches end with exactly the last variant she
   assert.deepEqual(await Promise.all([a, b]), [{ on: true, tabs: 1 }, { on: true, tabs: 1 }]);
   assert.deepEqual(sheets, ['B{}']);
   assert.equal((await store.list())[0].payload.variant, 'B');
+});
+
+// ---- slice 3: fingerprint matching and detect_components
+const FP = 'button||span,|inline-block|8px|8px|8px|8px|4px|4px|4px|4px|1px|1px|1px|1px|solid|solid|solid|solid|14px|400|rgb(0, 0, 255)|rgb(255, 255, 255)';
+const fpArgs = (over = {}) => ({ tabId: 1, name: 'btn', fingerprint: FP, css: '[data-pagefork-c="btn"]{color:red}', persist: true, pattern: 'https://a.com/p', url: 'https://a.com/p', set: 'S', ...over });
+
+test('set_component R3: a fingerprint is stored as match.fingerprint with no selector key; rules and the check carry it', async () => {
+  const { c, log, store, setCheck } = rig();
+  setCheck(12);
+  const r = await c.commands.set_component(fpArgs());
+  assert.deepEqual(r, { matched: 12, editId: 'e1', pattern: 'https://a.com/p', set: 'S' });
+  const [e] = await store.list();
+  assert.deepEqual(e.payload, { name: 'btn', match: { fingerprint: FP }, level: 'restyle', css: '[data-pagefork-c="btn"]{color:red}' });
+  assert.equal(Object.hasOwn(e.payload.match, 'selector'), false);
+  assert.deepEqual(runs(log).map((l) => l[2]), [{ checkFingerprint: FP }, { sync: [{ id: 'e1', name: 'btn', fingerprint: FP, level: 'restyle' }] }]);
+});
+
+test('set_component R3: live rules carry the fingerprint when nothing is persisted', async () => {
+  const { c, log } = rig();
+  await c.commands.set_component(fpArgs({ persist: false }));
+  assert.deepEqual(runs(log)[1][2], { live: { name: 'btn', fingerprint: FP, level: 'restyle' } });
+});
+
+test('set_component R3: both selector and fingerprint, or neither, is an error that stores nothing, inserts no css and runs nothing', async () => {
+  const { c, log, store } = rig();
+  await assert.rejects(c.commands.set_component(fpArgs({ selector: 'button' })), /exactly one of selector or fingerprint/);
+  await assert.rejects(c.commands.set_component(fpArgs({ fingerprint: undefined })), /exactly one of selector or fingerprint/);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(log.filter((l) => l[0] === 'insert' || l[0] === 'run'), []);
+});
+
+test('set_component R3: replace on fingerprint matches that are form controls is refused (the runtime got checkFingerprint); a fingerprint matching nothing is saved', async () => {
+  const { c, log, store, setCheck, setCheckExtra } = rig();
+  setCheck(5);
+  setCheckExtra({ forms: 2 });
+  await assert.rejects(c.commands.set_component(fpArgs({ level: 'replace', template: '<button>{{text}}</button>' })), /Refused: level replace can't be used on form controls: 2 of 5 matches/);
+  assert.deepEqual(runs(log)[0][2], { checkFingerprint: FP, templates: ['<button>{{text}}</button>'] });
+  assert.deepEqual(await store.list(), []);
+  setCheck(0);
+  setCheckExtra({});
+  assert.equal((await c.commands.set_component(fpArgs())).matched, 0);
+  assert.equal((await store.list()).length, 1);
+});
+
+test('replay R4: a persisted fingerprint component replays at commit and at DOM-ready as a sync rule carrying the fingerprint, with no debugger', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: 'https://a.com/p', kind: 'component', payload: { name: 'btn', match: { fingerprint: FP }, level: 'restyle', css: 'x{}' }, set: 'S' });
+  await c.onCommitted(1, 'https://a.com/p', 'doc1');
+  await c.onDomReady(1, 'https://a.com/p', 'doc1');
+  assert.deepEqual(runs(log).map((l) => l[2].sync), [[{ id: 'e1', name: 'btn', fingerprint: FP, level: 'restyle' }], [{ id: 'e1', name: 'btn', fingerprint: FP, level: 'restyle' }]]);
+  assert.equal(log.some((l) => l[0] === 'attach'), false);
+});
+
+test('detect_components: runs in the page with the given limits and returns the clusters; no site access rejects without a runtime call', async () => {
+  const { c, log, setDetected, block } = rig();
+  setDetected([{ id: 'a', name: 'button', count: 12, fingerprint: FP, selector: null, sampleHtml: '<b/>', rect: { x: 0, y: 0, width: 1, height: 1 } }]);
+  const r = await c.commands.detect_components({ tabId: 1, minCount: 3, limit: 30 });
+  assert.equal(r.clusters[0].count, 12);
+  assert.deepEqual(runs(log)[0][2], { detect: { minCount: 3, limit: 30 } });
+  block('https://a.com');
+  log.length = 0;
+  await assert.rejects(c.commands.detect_components({ tabId: 1, minCount: 3, limit: 30 }), /Pagefork/);
+  assert.deepEqual(runs(log), []);
+});
+
+test('save_set keeps a fingerprint component and syncs its rule into open tabs', async () => {
+  const { c, log, store } = rig();
+  const e = await store.add({ pattern: 'https://a.com/p', kind: 'component', payload: { name: 'btn', match: { fingerprint: FP }, level: 'restyle', css: 'old{}' }, set: 'x' });
+  log.length = 0;
+  await c.commands.save_set({ name: 'x', seen: [e.id], edits: [{ id: e.id, kind: 'component', pattern: 'https://a.com/p', payload: { name: 'btn', match: { fingerprint: FP }, level: 'restyle', css: 'new{}' } }] });
+  assert.deepEqual((await store.list())[0].payload.match, { fingerprint: FP });
+  const rule = [{ id: e.id, name: 'btn', fingerprint: FP, level: 'restyle' }];
+  assert.deepEqual(runs(log).map((l) => l[2].sync), [rule, rule]); // the old edit leaves, the new one arrives: both sync
 });
