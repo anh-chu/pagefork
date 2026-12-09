@@ -15,6 +15,7 @@ export function describeEdit(e) {
     const by = match.selector ?? `fingerprint ${short(match.fingerprint, 40)}`;
     return level === 'restyle' && used === 'restyle' && !variant ? `Component ${name} (${by})` : `Component ${name}: ${used}${variant ? `, variant ${variant}` : ''} (${by})`;
   }
+  if (e.kind === 'tokens') return short(`Tokens ${Object.keys(e.payload.tokens).join(', ')}`);
   if (e.kind === 'css') return short(e.payload.css);
   return short(e.payload.code);
 }

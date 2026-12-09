@@ -1,6 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { TOOLS } from './tools.js';
 import { resolveTab } from './targeting.js';
 import { defaultPattern } from '../extension/lib/match.js';
+import { buildDesignSystem } from './design.js';
 import { ensureToken, settings } from './config.js';
 
 export const HELLO_TIMEOUT_MS = 5000;
@@ -39,6 +40,8 @@ export function createDaemon({
   pingMs = 20000,
   helloMs = HELLO_TIMEOUT_MS,
   htmlLimit = 100000,
+  captureMs = 15000, // one component's capture
+  captureBudgetMs = 120000, // all of an export's captures
   shotDir = path.join(os.homedir(), '.pagefork', 'shots'),
   exportDir = path.join(os.homedir(), '.pagefork', 'exports'),
   log = () => {},
@@ -100,6 +103,13 @@ export function createDaemon({
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
     },
+    set_tokens: async (a) => {
+      const tab = await target(a.tab);
+      const r = await call('set_tokens', { tabId: tab.id, tokens: a.tokens, ...persisted(a, tab) });
+      if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
+      return `Set ${Object.keys(a.tokens).length} token(s)${r.editId ? `. ${saved(r)}` : ''}`;
+    },
+    export_design_system: (a) => exportDesignSystem(a),
     detect_components: async (a) => {
       const tab = await target(a.tab);
       return json(await call('detect_components', { tabId: tab.id, minCount: a.minCount, limit: a.limit }));
@@ -178,6 +188,68 @@ export function createDaemon({
       return `Reloading ${tab.id} ${tab.url}`;
     },
   };
+
+  const within = (p, ms, what) => {
+    let timer;
+    return Promise.race([p, new Promise((_, rej) => (timer = setTimeout(() => rej(new Error(`${what} timed out after ${ms}ms`)), ms)))]).finally(() => clearTimeout(timer));
+  };
+  const exists = (p) => lstat(p).catch((e) => (e.code === 'ENOENT' || e.code === 'ENOTDIR' ? null : Promise.reject(e)));
+
+  async function exportDesignSystem(a) {
+    const dir = path.resolve(a.dir);
+    const st = await exists(dir);
+    if (st) {
+      if (!st.isDirectory()) throw new Error(`${dir} exists and is not a directory`);
+      if (!a.overwrite && (await readdir(dir)).length) throw new Error(`${dir} is not empty; pass overwrite: true to replace the files this tool writes (nothing else is deleted)`);
+    }
+    const data = await call('design_set', { set: a.set }); // errors (no set, nothing to export, disconnected) come before any write
+    let tab = null;
+    let captureNote = null;
+    try {
+      tab = a.tab !== undefined ? await target(a.tab) : await call('active_tab');
+    } catch (e) {
+      captureNote = e.message;
+    }
+    const captures = {};
+    const failures = [];
+    const end = Date.now() + captureBudgetMs;
+    for (const e of data.edits.filter((x) => x.kind === 'component')) {
+      if (!tab) continue;
+      const left = end - Date.now();
+      try {
+        if (left <= 0) throw new Error("the export's 120 s capture budget ran out");
+        captures[e.id] = await within(call('capture_component', { tabId: tab.id, id: e.id }), Math.min(captureMs, left), 'capture');
+      } catch (err) {
+        captures[e.id] = { error: err.message };
+      }
+      const c = captures[e.id];
+      for (const m of [c.error && `not captured: ${c.error}`, ...(c.errors ?? [])]) if (m) failures.push(`${e.payload.name}: ${m}`);
+    }
+    if (!tab) failures.push(`nothing captured: ${captureNote}`);
+    const files = buildDesignSystem({ data, tabUrl: tab?.url ?? null, captures, captureNote });
+    // Refuse before writing anything: a symlink, or a file where a directory goes (or the reverse), anywhere on a target's path.
+    if (st) {
+      for (const [rel] of files) {
+        const parts = rel.split('/');
+        for (let i = 1; i <= parts.length; i++) {
+          const cur = path.join(dir, ...parts.slice(0, i));
+          const s = await exists(cur);
+          if (!s) break;
+          if (s.isSymbolicLink()) throw new Error(`${cur} is a symbolic link; refusing to write through it`);
+          if (i < parts.length && !s.isDirectory()) throw new Error(`${cur} is a file where a folder is needed`);
+          if (i === parts.length && s.isDirectory()) throw new Error(`${cur} is a folder where a file is needed`);
+        }
+      }
+    }
+    for (const [rel, body] of files) {
+      const file = path.join(dir, ...rel.split('/'));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, body);
+    }
+    const tokens = Object.keys(JSON.parse(files.find(([r]) => r === 'tokens.json')[1])).length;
+    const comps = data.edits.filter((x) => x.kind === 'component').length;
+    return [`Wrote ${files.length} file(s) to ${dir}: ${comps} component(s), ${tokens} token(s)`, `Capture tab: ${tab?.url ?? 'none'}`, ...failures.map((f) => `Capture problem: ${f}`)].join('\n');
+  }
 
   const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, z.object(t.shape)]));
 

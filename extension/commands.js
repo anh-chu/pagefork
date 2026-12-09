@@ -1,17 +1,19 @@
-import { getHtml, runJs, screenshot, setHtml } from './cdp.js';
+import { clipShot, getHtml, runJs, screenshot, setHtml } from './cdp.js';
 
-import { KINDS } from './edits.js';
+import { DEFAULT_SET, KINDS } from './edits.js';
 import { urlMatches } from './lib/match.js';
 import { checkPayload, componentConfig } from './lib/bundle.js';
 import { noAccessMessage } from './lib/access.js';
+import { tokensCss } from './lib/tokens.js';
 
 // deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}, sessions {send(tabId)},
 // marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, runtime {run(tabId, msg)} (components.js), warn
 const needsDebugger = (e) => e.kind === 'html' || e.kind === 'js'; // css and component edits apply without one
-const hasCss = (e) => e.kind === 'css' || e.kind === 'component';
+const hasCss = (e) => e.kind === 'css' || e.kind === 'component' || e.kind === 'tokens';
 const isComponent = (e) => e.kind === 'component';
 // Components carry variants: what the page gets is the effective config (the base with the variant in use laid over it).
-const cssOf = (e) => (isComponent(e) ? componentConfig(e.payload).css : e.payload.css);
+const isTokens = (e) => e.kind === 'tokens';
+const cssOf = (e) => (isComponent(e) ? componentConfig(e.payload).css : isTokens(e) ? tokensCss(e.payload.tokens, e.set) : e.payload.css);
 // What the in-page runtime needs of a config (defined fields only).
 const liveOf = (c) => Object.fromEntries(['name', 'selector', 'fingerprint', 'level', 'template', 'position'].map((k) => [k, c[k]]).filter(([, v]) => v !== undefined));
 const ruleOf = (e) => ({ id: e.id, ...liveOf(componentConfig(e.payload)) });
@@ -38,6 +40,17 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
   const heldAt = new Map(); // tabId -> the address the hold began at: the page's sheets and rules are those of its load, not of a later history.pushState
   const isHeld = (tabId, e) => Boolean(held.get(tabId)?.has(e.id));
   const put = (tabId, e) => (isHeld(tabId, e) ? Promise.resolve() : css.insert(tabId, cssOf(e)));
+
+  // Tokens sheets in creation order: later wins per name, as in a reload's replay. Called wherever a tokens sheet is added to a
+  // tab, so the live cascade does not depend on the order the changes arrived in. Before the DOM-ready replay reaches an edit its
+  // sheet is not on the page yet, and the replay will insert it.
+  const retoken = async (tabId, url) => {
+    if (!url) return;
+    const nav = navs.get(tabId);
+    const sheets = (await store.matching(url, ['tokens'])).filter((e) => !nav || nav.replayed || nav.done.has(e.id));
+    for (const e of sheets) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+    for (const e of sheets) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+  };
 
   // Hand the tab's component rules to the in-page runtime (replaces what it had). Skipped on pages without site access.
   const syncComponents = async (tabId, url, { skipEmpty = false } = {}) => {
@@ -74,7 +87,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
   // `except` is an edit the caller just applied itself, so its css is not inserted again.
   async function switchSets(tabId, url, name, on, { reload, except }) {
     const before = await store.matching(url, KINDS);
-    const othersBefore = await componentTabs(tabId);
+    const othersBefore = await openTabsEdits(tabId);
     await store.toggle(url, name, on);
     const after = await store.matching(url, KINDS);
     const gone = before.filter((e) => !after.some((x) => x.id === e.id));
@@ -89,6 +102,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       const redo = fresh.length > 1 ? fresh : fresh.filter((e) => e.id !== except);
       for (const e of redo.filter((x) => x.id === except)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
       for (const e of redo) await put(tabId, e).catch((err) => warn('insertCSS', err.message));
+      if (added.some(isTokens)) await retoken(tabId, url);
       await stampPage(tabId, url);
       if (after.some(isComponent) || changed.some(isComponent)) await syncComponents(tabId, url);
       return { reloaded: false };
@@ -98,6 +112,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return { reloaded: true };
     }
     for (const e of added.filter(hasCss)) await put(tabId, e).catch((err) => warn('insertCSS', err.message));
+    if (added.some(isTokens)) await retoken(tabId, url);
     await stampPage(tabId, url);
     if (changed.some(isComponent)) await syncComponents(tabId, url);
     await marks.refresh(tabId, url);
@@ -105,25 +120,26 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
   }
 
   // Sets are global, so switching one changes every open tab, not only the one the command came from. Each other
-  // tab's component edits are read before and after; what differs goes in or out of that tab at once.
-  async function componentTabs(except) {
+  // tab's component and tokens edits are read before and after; what differs goes in or out of that tab at once.
+  async function openTabsEdits(except) {
     const m = new Map();
     for (const t of await tabs.list()) {
       if (t.id === except || !(await access.has(t.url ?? ''))) continue;
-      m.set(t.id, { url: t.url, edits: await store.matching(t.url, ['component']) });
+      m.set(t.id, { url: t.url, edits: await store.matching(t.url, ['component', 'tokens']) });
     }
     return m;
   }
   async function componentsElsewhere(tabId, before) {
-    for (const [id, { url, edits }] of await componentTabs(tabId)) {
+    for (const [id, { url, edits }] of await openTabsEdits(tabId)) {
       const was = before.get(id)?.edits ?? [];
       const gone = was.filter((e) => !edits.some((x) => x.id === e.id));
       const added = edits.filter((e) => !was.some((x) => x.id === e.id));
       if (!gone.length && !added.length) continue;
       for (const e of gone) await css.remove(id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
-      for (const e of added) await put(id, e).catch((err) => warn('insertCSS', err.message));
+      for (const e of added.filter(isComponent)) await put(id, e).catch((err) => warn('insertCSS', err.message));
+      if (added.some(isTokens)) await retoken(id, url);
       await stampPage(id, url);
-      await syncComponents(id, url);
+      if ([...gone, ...added].some(isComponent)) await syncComponents(id, url);
     }
   }
 
@@ -214,6 +230,24 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       if (!a.persist) await runtime.run(a.tabId, { live: liveOf(effective) });
       return { matched: check?.count ?? 0, ...(await remember(a, 'component', payload)) };
     },
+    // Design tokens: CSS custom properties on <html>, gated on the set (see tokensCss). Inserted like css: no debugger.
+    set_tokens: async (a) => {
+      const tokens = a.tokens;
+      const bad = checkPayload('tokens', { tokens });
+      if (bad) throw new Error(`Invalid tokens: ${bad}`);
+      await needAccess(a.tabId);
+      await tabs.wake(a.tabId);
+      if (!a.persist) {
+        await css.insert(a.tabId, tokensCss(tokens, null));
+        return remember(a, 'tokens', { tokens });
+      }
+      // Saved for pages this tab is not on (explicit pattern): nothing is applied here.
+      if (a.url && !urlMatches(a.pattern, a.url)) return { applied: false, ...(await remember(a, 'tokens', { tokens })) };
+      await css.insert(a.tabId, tokensCss(tokens, a.set ?? DEFAULT_SET));
+      const r = await remember(a, 'tokens', { tokens });
+      await retoken(a.tabId, a.url);
+      return r;
+    },
     // Groups the page's visible elements into likely components by structural fingerprint. Runs in the page, no debugger.
     detect_components: async ({ tabId, minCount, limit }) => {
       await needAccess(tabId);
@@ -233,6 +267,69 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       await tabs.wake(a.tabId);
       await css.insert(a.tabId, a.css);
       return remember(a, 'css', { css: a.css });
+    },
+    // ---- design system export: read-only on the store, the css and the page's saved state.
+    active_tab: async () => {
+      const t = await tabs.active();
+      if (!t) throw new Error('No active tab');
+      return { id: t.id, url: t.url ?? '' };
+    },
+    // The set's component and tokens edits in creation order.
+    design_set: async ({ set }) => {
+      const all = await store.list();
+      if (!all.some((e) => e.set === set)) throw new Error(`No set named "${set}"`);
+      const edits = all
+        .filter((e) => e.set === set && (isComponent(e) || isTokens(e)))
+        .sort((x, y) => x.seq - y.seq)
+        .map(({ id, seq, pattern, kind, payload, note }) => ({ id, seq, pattern, kind, payload, ...(note && { note }) }));
+      if (!edits.length) throw new Error(`Set "${set}" has no component or tokens edits`);
+      const info = (await store.sets())[set] ?? {};
+      return { name: set, overview: info.overview, enabled: info.enabled !== false, edits };
+    },
+    // Samples of one component on one tab: after (as shown), then before (held out at runtime only), always restored.
+    capture_component: async ({ tabId, id }) => {
+      const url = await tabs.url(tabId);
+      await needAccess(tabId);
+      await tabs.wake(tabId);
+      const edit = (await store.list()).find((e) => e.id === id && isComponent(e));
+      if (!edit) throw new Error(`No component edit with id ${id}`);
+      if ((await store.sets())[edit.set]?.enabled === false) return { present: false, reason: 'its set is off' };
+      if (!urlMatches(edit.pattern, url)) return { present: false, reason: 'its pattern does not cover the captured page' };
+      if (held.get(tabId)?.has(id)) return { present: false, held: true };
+      const errors = [];
+      let send = null;
+      try {
+        send = await sessions.send(tabId);
+      } catch (err) {
+        errors.push(`debugger: ${err.message}`);
+      }
+      const shot = async (rect) => {
+        if (!send || !rect) return undefined;
+        if (!rect.width || !rect.height) return void errors.push('instance has no box');
+        return clipShot(send, rect).catch((err) => void errors.push(`screenshot: ${err.message}`));
+      };
+      const a = await runtime.run(tabId, { captureAfter: { id } });
+      if (!a?.count) {
+        await runtime.run(tabId, { captureEnd: true }).catch(() => {});
+        return { present: false, count: 0, reason: '0 instances on the captured page' };
+      }
+      const out = { present: true, count: a.count, rendered: a.rendered, errors };
+      try {
+        out.after = await shot(a.rect);
+        await runtime.run(tabId, { skip: id });
+        const b = await runtime.run(tabId, { captureBefore: true });
+        if (b?.lost) errors.push('instance left the page during capture');
+        else if (b) {
+          out.original = b.original;
+          out.before = await shot(b.rect);
+        }
+      } catch (err) {
+        errors.push(`capture: ${err.message}`);
+      } finally {
+        await runtime.run(tabId, { skip: null }).catch((err) => void errors.push(`restore: ${err.message}`));
+        await runtime.run(tabId, { captureEnd: true }).catch((err) => void errors.push(`restore scroll: ${err.message}`));
+      }
+      return out;
     },
     list_edits: async () => ({ edits: await store.list(), sets: await store.sets() }),
     describe_set: async ({ set, overview }) => void (await store.describe(set, overview)),
@@ -264,6 +361,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       const stale = new Set();
       const touched = new Map();
       const withComponents = new Set();
+      const withTokens = new Set();
       if (on) {
         for (const e of gone.filter(needsDebugger)) for (const t of await tabs.matching(e.pattern)) stale.add(t.id);
         for (const e of added) {
@@ -271,12 +369,14 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
             if (!(await access.has(t.url ?? ''))) continue;
             touched.set(t.id, t.url);
             if (needsDebugger(e)) stale.add(t.id);
+            else if (isTokens(e)) withTokens.add(t.id);
             else await put(t.id, e).catch((err) => warn('insertCSS', err.message));
             if (isComponent(e)) withComponents.add(t.id);
           }
         }
       }
       for (const [id, url] of touched) {
+        if (withTokens.has(id)) await retoken(id, url);
         await stampPage(id, url);
         if (withComponents.has(id)) await syncComponents(id, url);
         await marks.refresh(id, url).catch((err) => warn('badge', err.message));

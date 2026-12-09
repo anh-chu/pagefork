@@ -12,7 +12,7 @@ async function send(msg) {
 }
 
 const name = new URLSearchParams(location.search).get('set') ?? '';
-const LABEL = { css: 'CSS', js: 'JavaScript', html: 'HTML', component: 'CSS' };
+const LABEL = { css: 'CSS', js: 'JavaScript', html: 'HTML', component: 'CSS', tokens: 'Tokens (JSON)' };
 let rows = []; // {id?, kind, fields}
 let dirty = false;
 let seen = []; // ids loaded, so a save keeps edits added elsewhere meanwhile
@@ -87,7 +87,7 @@ function makeRow(e) {
       selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
       ...(p.match?.fingerprint !== undefined && { fingerprint: el('input', { value: p.match.fingerprint, readOnly: true, spellcheck: false }) }),
       mode,
-      code: codeArea(e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
+      code: codeArea(e.kind === 'tokens' ? JSON.stringify(p.tokens ?? {}, null, 2) : e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
       // components that reshape or replace (or carry a template) edit it as code next to the css
       ...(e.kind === 'component' && (p.template !== undefined || (p.level ?? 'restyle') !== 'restyle') && { template: codeArea(p.template ?? '') }),
     },
@@ -106,10 +106,18 @@ function componentPayload(orig, f, css) {
   return { ...base, match: f.fingerprint ? orig.match : { ...orig?.match, selector: f.selector.value.trim() }, css };
 }
 
+function parseTokens(code, i) {
+  try {
+    return JSON.parse(code);
+  } catch {
+    throw new Error(`Edit ${i + 1}: tokens must be a JSON object of "--name": "value"`);
+  }
+}
+
 function collect() {
-  return rows.map(({ id, kind, orig, fields: f }) => {
+  return rows.map(({ id, kind, orig, fields: f }, i) => {
     const code = f.code.value;
-    const payload = kind === 'component' ? componentPayload(orig, f, code) : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
+    const payload = kind === 'tokens' ? { tokens: parseTokens(code, i) } : kind === 'component' ? componentPayload(orig, f, code) : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
     return { ...(id && { id }), kind, pattern: f.pattern.value, note: f.note.value, payload };
   });
 }

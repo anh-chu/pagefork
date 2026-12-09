@@ -2,7 +2,8 @@ import { urlMatches, patternCovers } from './lib/match.js';
 import { checkPayload, makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
 
 export const DEFAULT_SET = 'default';
-export const KINDS = ['css', 'html', 'js', 'component'];
+import { KINDS } from './lib/bundle.js';
+export { KINDS };
 
 // `storage` is chrome.storage.local-like: get(key) -> Promise<{[key]: value}>, set(obj) -> Promise.
 // Edits belong to a named set (edits saved before sets existed count as DEFAULT_SET).

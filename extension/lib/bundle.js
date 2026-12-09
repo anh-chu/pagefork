@@ -1,8 +1,9 @@
 // A shareable file of change sets. Pure: used by the extension store and by tests.
+import { checkTokens } from './tokens.js';
 export const FORMAT = 'pagefork/sets';
 const OLD_FORMAT = 'live-edit-bridge/sets'; // files exported before the rename still import
 export const VERSION = 1;
-const KINDS = ['css', 'html', 'js', 'component'];
+export const KINDS = ['css', 'html', 'js', 'component', 'tokens'];
 const MAX_EDITS = 500;
 export const LEVELS = ['restyle', 'reshape', 'replace'];
 export const POSITIONS = ['before', 'after', 'prepend', 'append'];
@@ -84,6 +85,7 @@ export function checkPayload(kind, p) {
   if (kind === 'css') return str(p.css, 200000) ? null : 'css must be a string';
   if (kind === 'js') return str(p.code, 200000) ? null : 'code must be a string';
   if (kind === 'component') return checkComponent(p);
+  if (kind === 'tokens') return checkTokens(p.tokens);
   if (!str(p.selector, 1000) || typeof p.html !== 'string') return 'html needs selector and html';
   return p.mode === undefined || p.mode === 'outer' || p.mode === 'inner' ? null : 'mode must be outer or inner';
 }
