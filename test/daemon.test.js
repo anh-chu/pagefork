@@ -182,7 +182,7 @@ test('persist defaults pattern to origin+path of the target tab', async () => {
         if (cmd === 'import_sets') return [{ from: 'A', name: 'A (2)', kinds: { css: 1, html: 0, js: 2 }, sites: [] }];
         if (cmd === 'delete_set') return { removed: 3, reloaded: Boolean(args.tabId) };
         if (cmd === 'list_sets') return [{ name: 'A', enabled: true, edits: [] }, { name: 'B', enabled: false, edits: [] }];
-        return { editId: 'e1', pattern: args.pattern, set: args.set ?? 'default' };
+        return { editId: 'e1', pattern: args.pattern, set: args.set ?? 'default', matched: 3 };
       },
     });
     await ext.ready;
@@ -194,6 +194,11 @@ test('persist defaults pattern to origin+path of the target tab', async () => {
     assert.equal(seen[1][1].pattern, undefined);
     await d.rpc('set_html', { tab: 5, selector: 'h1', html: '<h1></h1>', persist: true, set: 'B', note: 'new title' });
     assert.deepEqual([seen[2][1].set, seen[2][1].note, seen[2][1].url], ['B', 'new title', 'https://a.com/p/q?x=1#h']);
+    const sc = await d.rpc('set_component', { tab: 5, name: 'btn', selector: '#app > button', css: '[data-pagefork-c="btn"]{color:red}', persist: true });
+    assert.match(sc.text, /^Matched 3 element\(s\)\. OK, persisted as e1 in set "default"/);
+    assert.equal(seen[3][0], 'set_component');
+    assert.deepEqual([seen[3][1].tabId, seen[3][1].name, seen[3][1].selector, seen[3][1].pattern, seen[3][1].url], [5, 'btn', '#app > button', 'https://a.com/p/q', 'https://a.com/p/q?x=1#h']);
+    seen.splice(3, 1);
     assert.match((await d.rpc('use_set', { tab: 5, set: 'B' })).text, /^Set "B" on for https:\/\/a\.com\/p\/q\?x=1#h \(reloaded\)$/);
     assert.deepEqual([seen[3][1].set, seen[3][1].on], ['B', true]);
     assert.equal(seen[3][1].url, 'https://a.com/p/q?x=1#h');

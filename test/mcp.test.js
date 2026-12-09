@@ -40,9 +40,9 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.match(client.getInstructions(), /data-pagefork-sets/);
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_html', 'use_set'],
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'use_set'],
     );
-    for (const name of ['set_html', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab']) {
+    for (const name of ['set_html', 'set_component', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);
     }
@@ -178,6 +178,18 @@ test('a targeted call whose tab lookup and command each fit the timeout is not c
     assert.equal(text(r), '<html></html>');
   } finally {
     ext.stop();
+    await client.close();
+    await d.daemon.stop();
+  }
+});
+
+test('set_component css over the bundle limit is refused up front, so every saved edit can be exported and imported', async () => {
+  const d = await startDaemon();
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    const { tools } = await client.listTools();
+    assert.equal(tools.find((x) => x.name === 'set_component').inputSchema.properties.css.maxLength, 200000);
+  } finally {
     await client.close();
     await d.daemon.stop();
   }

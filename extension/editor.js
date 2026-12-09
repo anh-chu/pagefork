@@ -12,7 +12,7 @@ async function send(msg) {
 }
 
 const name = new URLSearchParams(location.search).get('set') ?? '';
-const LABEL = { css: 'CSS', js: 'JavaScript', html: 'HTML' };
+const LABEL = { css: 'CSS', js: 'JavaScript', html: 'HTML', component: 'CSS' };
 let rows = []; // {id?, kind, fields}
 let dirty = false;
 let seen = []; // ids loaded, so a save keeps edits added elsewhere meanwhile
@@ -67,6 +67,7 @@ function editBox(row, index) {
   if (row.kind === 'html') {
     parts.push(el('div', { className: 'pair' }, [el('div', {}, field('Selector', f.selector)), el('div', {}, field('Replace', f.mode))]));
   }
+  if (row.kind === 'component') parts.push(...field('Selector', f.selector));
   parts.push(...field(LABEL[row.kind], f.code));
   return el('div', { className: 'edit' }, parts);
 }
@@ -78,12 +79,13 @@ function makeRow(e) {
   return {
     id: e.id,
     kind: e.kind,
+    orig: p, // component payloads carry more than the form shows (name, level, later template/variants): keep it
     fields: {
       pattern: el('input', { value: e.pattern ?? '', placeholder: 'https://*.example.com/*', spellcheck: false }),
       note: el('input', { value: e.note ?? '', maxLength: 200 }),
-      selector: el('input', { value: p.selector ?? '', spellcheck: false }),
+      selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
       mode,
-      code: codeArea(e.kind === 'css' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
+      code: codeArea(e.kind === 'css' || e.kind === 'component' ? p.css ?? '' : e.kind === 'js' ? p.code ?? '' : p.html ?? ''),
     },
   };
 }
@@ -93,9 +95,9 @@ function render() {
 }
 
 function collect() {
-  return rows.map(({ id, kind, fields: f }) => {
+  return rows.map(({ id, kind, orig, fields: f }) => {
     const code = f.code.value;
-    const payload = kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
+    const payload = kind === 'component' ? { ...orig, match: { ...orig?.match, selector: f.selector.value.trim() }, css: code } : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
     return { ...(id && { id }), kind, pattern: f.pattern.value, note: f.note.value, payload };
   });
 }

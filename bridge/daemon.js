@@ -94,6 +94,12 @@ export function createDaemon({
       const r = await call('set_html', { tabId: tab.id, selector: a.selector, html: a.html, mode: a.mode, ...persisted(a, tab) });
       return r.editId ? saved(r) : 'OK';
     },
+    set_component: async (a) => {
+      const tab = await target(a.tab);
+      const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, css: a.css, ...persisted(a, tab) });
+      if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
+      return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
+    },
     add_css: async (a) => {
       const tab = await target(a.tab);
       const r = await call('add_css', { tabId: tab.id, css: a.css, ...persisted(a, tab) });

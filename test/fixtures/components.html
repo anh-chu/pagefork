@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SPA fixture</title>
+<style>[data-pagefork-c="btn"] { color: rgb(255, 0, 0); }</style>
+<div id="app"></div>
+<script>
+  // Re-renders like an SPA: the parent's innerHTML is replaced and every class name is regenerated (hashed).
+  const hash = () => `css-${Math.random().toString(36).slice(2, 8)}`;
+  window.render = (n) => {
+    document.getElementById('app').innerHTML = Array.from({ length: n }, () => `<li class="${hash()}"><button class="${hash()}">Buy</button></li>`).join('');
+  };
+  window.marked = () => document.querySelectorAll('[data-pagefork-c]').length;
+  window.red = () => [...document.querySelectorAll('#app > li > button')].filter((b) => getComputedStyle(b).color === 'rgb(255, 0, 0)').length;
+  window.render(1000);
+</script>

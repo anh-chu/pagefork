@@ -5,8 +5,14 @@ import { urlMatches } from './lib/match.js';
 import { noAccessMessage } from './lib/access.js';
 
 // deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}, sessions {send(tabId)},
-// marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, warn
-export function createCommands({ store, tabs, css, sessions, marks, page, access, warn = console.warn }) {
+// marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, runtime {run(tabId, msg)} (components.js), warn
+const needsDebugger = (e) => e.kind === 'html' || e.kind === 'js'; // css and component edits apply without one
+const hasCss = (e) => e.kind === 'css' || e.kind === 'component';
+const isComponent = (e) => e.kind === 'component';
+const cssOf = (e) => e.payload.css;
+const ruleOf = (e) => ({ id: e.id, name: e.payload.name, selector: e.payload.match.selector });
+
+export function createCommands({ store, tabs, css, runtime, sessions, marks, page, access, warn = console.warn }) {
   // Site access is optional: a command on a page Pagefork may not touch fails with what to tell the user.
   const needAccess = async (tabId) => {
     const url = await tabs.url(tabId);
@@ -16,6 +22,14 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
   // event on window whenever that changes, so one set's css or js can adapt to another's.
   const setsOn = async (url) => [...new Set((await store.matching(url, KINDS)).map((e) => e.set))];
   const stampPage = async (tabId, url) => page.stamp(tabId, await setsOn(url)).catch((err) => warn('stamp', err.message));
+
+  // Hand the tab's component rules to the in-page runtime (replaces what it had). Skipped on pages without site access.
+  const syncComponents = async (tabId, url, { skipEmpty = false } = {}) => {
+    if (!(await access.has(url ?? ''))) return;
+    const rules = (await store.matching(url, ['component'])).map(ruleOf);
+    if (skipEmpty && !rules.length) return;
+    await runtime.run(tabId, { sync: rules }).catch((err) => warn('components', err.message));
+  };
 
   // A tab Chrome discarded (Memory Saver) has no page: CDP calls hang until it is reloaded.
   const withSend = async (tabId, fn) => {
@@ -30,44 +44,85 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
       return {};
     }
     const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
-    if (a.url) await switchSets(a.tabId, a.url, e.set, true, { reload: false });
+    // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
+    // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
+    const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));
+    if (forTab) await switchSets(a.tabId, a.url, e.set, true, { reload: false, except: e.id });
     await marks.refresh(a.tabId, a.url);
     return { editId: e.id, pattern: e.pattern, set: e.set };
   };
 
   // css comes and goes in place; html/js edits (and unsaved live edits) can only be undone or redone by a reload.
-  async function switchSets(tabId, url, name, on, { reload }) {
+  // `except` is an edit the caller just applied itself, so its css is not inserted again.
+  async function switchSets(tabId, url, name, on, { reload, except }) {
     const before = await store.matching(url, KINDS);
+    const othersBefore = await componentTabs(tabId);
     await store.toggle(url, name, on);
     const after = await store.matching(url, KINDS);
     const gone = before.filter((e) => !after.some((x) => x.id === e.id));
     const added = after.filter((e) => !before.some((x) => x.id === e.id));
-    for (const e of gone.filter((x) => x.kind === 'css')) await css.remove(tabId, e.payload.css).catch((err) => warn('removeCSS', err.message));
+    const changed = [...gone, ...added];
+    for (const e of gone.filter(hasCss)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+    await componentsElsewhere(tabId, othersBefore);
     if (!reload) {
+      // Saving a component into a switched-off set brings the set's older component css back too; the sheets go in
+      // again in creation order. (Plain css edits in that set keep today's behaviour.)
+      const fresh = added.filter(isComponent);
+      const redo = fresh.length > 1 ? fresh : fresh.filter((e) => e.id !== except);
+      for (const e of redo.filter((x) => x.id === except)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+      for (const e of redo) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
       await stampPage(tabId, url);
+      if (after.some(isComponent) || changed.some(isComponent)) await syncComponents(tabId, url);
       return { reloaded: false };
     }
-    if ([...gone, ...added].some((e) => e.kind !== 'css') || (await marks.live(tabId))) {
+    if (changed.some(needsDebugger) || (await marks.live(tabId))) {
       await tabs.reload(tabId);
       return { reloaded: true };
     }
-    for (const e of added) await css.insert(tabId, e.payload.css).catch((err) => warn('insertCSS', err.message));
+    for (const e of added.filter(hasCss)) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
     await stampPage(tabId, url);
+    if (changed.some(isComponent)) await syncComponents(tabId, url);
     await marks.refresh(tabId, url);
     return { reloaded: false };
+  }
+
+  // Sets are global, so switching one changes every open tab, not only the one the command came from. Each other
+  // tab's component edits are read before and after; what differs goes in or out of that tab at once.
+  async function componentTabs(except) {
+    const m = new Map();
+    for (const t of await tabs.list()) {
+      if (t.id === except || !(await access.has(t.url ?? ''))) continue;
+      m.set(t.id, { url: t.url, edits: await store.matching(t.url, ['component']) });
+    }
+    return m;
+  }
+  async function componentsElsewhere(tabId, before) {
+    for (const [id, { url, edits }] of await componentTabs(tabId)) {
+      const was = before.get(id)?.edits ?? [];
+      const gone = was.filter((e) => !edits.some((x) => x.id === e.id));
+      const added = edits.filter((e) => !was.some((x) => x.id === e.id));
+      if (!gone.length && !added.length) continue;
+      for (const e of gone) await css.remove(id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+      for (const e of added) await css.insert(id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      await stampPage(id, url);
+      await syncComponents(id, url);
+    }
   }
 
   // After edits are deleted: take their css out of open tabs and recount those tabs' badges.
   async function dropCss(edits) {
     const touched = new Map();
+    const withComponents = new Set();
     for (const e of edits) {
       for (const t of await tabs.matching(e.pattern)) {
         touched.set(t.id, t.url);
-        if (e.kind === 'css') await css.remove(t.id, e.payload.css).catch((err) => warn('removeCSS', err.message));
+        if (isComponent(e)) withComponents.add(t.id);
+        if (hasCss(e)) await css.remove(t.id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
       }
     }
     for (const [id, url] of touched) {
       await stampPage(id, url);
+      if (withComponents.has(id)) await syncComponents(id, url);
       await marks.refresh(id, url).catch((err) => warn('badge', err.message));
     }
   }
@@ -85,6 +140,19 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
       await withSend(a.tabId, (send) => setHtml(send, a.selector, a.html, a.mode));
       return remember(a, 'html', { selector: a.selector, html: a.html, mode: a.mode });
     },
+    // Marks every element the selector matches (and keeps marking re-rendered ones) so css can style them as a component.
+    set_component: async (a) => {
+      await needAccess(a.tabId);
+      await tabs.wake(a.tabId);
+      const check = await runtime.run(a.tabId, { check: a.selector });
+      if (check?.error) throw new Error(`Invalid selector ${a.selector}: ${check.error}`);
+      const payload = { name: a.name, match: { selector: a.selector }, level: 'restyle', css: a.css };
+      // Saved for pages this tab is not on (explicit pattern): nothing is applied here, so nothing is half-applied.
+      if (a.persist && a.url && !urlMatches(a.pattern, a.url)) return { applied: false, ...(await remember(a, 'component', payload)) };
+      await css.insert(a.tabId, a.css);
+      if (!a.persist) await runtime.run(a.tabId, { live: { name: a.name, selector: a.selector } });
+      return { matched: check?.count ?? 0, ...(await remember(a, 'component', payload)) };
+    },
     add_css: async (a) => {
       await needAccess(a.tabId);
       await tabs.wake(a.tabId);
@@ -100,7 +168,7 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
     delete_set: async ({ name, tabId, url }) => {
       const { gone, wasOn } = await store.deleteSet(name);
       await dropCss(gone);
-      const reload = Boolean(wasOn && tabId && url && gone.some((e) => e.kind !== 'css' && urlMatches(e.pattern, url)));
+      const reload = Boolean(wasOn && tabId && url && gone.some((e) => needsDebugger(e) && urlMatches(e.pattern, url)));
       if (reload) await tabs.reload(tabId);
       return { removed: gone.length, reloaded: reload };
     },
@@ -120,19 +188,22 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
       await dropCss(gone);
       const stale = new Set();
       const touched = new Map();
+      const withComponents = new Set();
       if (on) {
-        for (const e of gone.filter((x) => x.kind !== 'css')) for (const t of await tabs.matching(e.pattern)) stale.add(t.id);
+        for (const e of gone.filter(needsDebugger)) for (const t of await tabs.matching(e.pattern)) stale.add(t.id);
         for (const e of added) {
           for (const t of await tabs.matching(e.pattern)) {
             if (!(await access.has(t.url ?? ''))) continue;
             touched.set(t.id, t.url);
-            if (e.kind !== 'css') stale.add(t.id);
-            else await css.insert(t.id, e.payload.css).catch((err) => warn('insertCSS', err.message));
+            if (needsDebugger(e)) stale.add(t.id);
+            else await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+            if (isComponent(e)) withComponents.add(t.id);
           }
         }
       }
       for (const [id, url] of touched) {
         await stampPage(id, url);
+        if (withComponents.has(id)) await syncComponents(id, url);
         await marks.refresh(id, url).catch((err) => warn('badge', err.message));
       }
       return { needReload: stale.size };
@@ -173,11 +244,12 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
       }
       nav.early = (async () => {
         await stampPage(tabId, url); // as early as possible, so css keyed on data-pagefork-sets matches from the first paint
-        for (const e of await store.matching(url, ['css', 'html', 'js'])) {
-          if (e.kind !== 'css' || !live(tabId, nav)) break;
+        for (const e of await store.matching(url, KINDS)) {
+          if (!hasCss(e) || !live(tabId, nav)) break;
           nav.done.add(e.id);
-          await css.insert(tabId, e.payload.css).catch((err) => warn(`edit ${e.id}`, err.message));
+          await css.insert(tabId, cssOf(e)).catch((err) => warn(`edit ${e.id}`, err.message));
         }
+        if (live(tabId, nav)) await syncComponents(tabId, url, { skipEmpty: true }); // no debugger: the marks come from a content script
       })();
       await nav.early;
     },
@@ -218,10 +290,12 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
     await nav.early;
     if (live(tabId, nav)) await stampPage(tabId, url); // again: a commit-time stamp can land before <html> exists
 
-    const edits = (await store.matching(url, ['css', 'html', 'js'])).filter((e) => !nav.done.has(e.id));
+    // Again, now the DOM is parsed: html/js edits below can rely on the marks being there.
+    if (live(tabId, nav)) await syncComponents(tabId, url, { skipEmpty: true });
+    const edits = (await store.matching(url, KINDS)).filter((e) => !nav.done.has(e.id));
     if (!edits.length || !live(tabId, nav)) return;
     let send;
-    if (edits.some((e) => e.kind !== 'css')) {
+    if (edits.some(needsDebugger)) {
       try {
         send = await sessions.send(tabId);
       } catch (err) {
@@ -230,8 +304,8 @@ export function createCommands({ store, tabs, css, sessions, marks, page, access
     }
     for (const e of edits) {
       if (!live(tabId, nav)) return;
-      if (e.kind !== 'css' && !send) continue;
-      const run = e.kind === 'css' ? css.insert(tabId, e.payload.css) : applyEdit(send, e);
+      if (needsDebugger(e) && !send) continue;
+      const run = hasCss(e) ? css.insert(tabId, cssOf(e)) : applyEdit(send, e);
       await run.catch((err) => warn(`edit ${e.id}`, err.message));
     }
   }
