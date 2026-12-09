@@ -88,7 +88,7 @@ Sharing: sets export to a JSON file (`pagefork/sets`, version 1) from the popup,
 
 ### Tools
 
-`list_tabs`, `get_html`, `set_html`, `add_css`, `run_js`, `screenshot`, `reload_tab`, `list_edits`, `remove_edit`, `clear_edits`, `describe_set`, `list_sets`, `use_set`, `delete_set`, `export_sets`, `import_sets`.
+`list_tabs`, `get_html`, `set_html`, `add_css`, `set_component` (marks every element matching a selector with `data-pagefork-c`, keeps them marked through re-renders, no debugger), `run_js`, `screenshot`, `reload_tab`, `list_edits`, `remove_edit`, `clear_edits`, `describe_set`, `list_sets`, `use_set`, `delete_set`, `export_sets`, `import_sets`.
 
 - `tab` is a tabId, a URL substring, or a glob with `*`. Zero or several matches return an error listing candidates.
 - `set_html`, `add_css` and `run_js` take `persist` (default false), an optional `pattern` (URL glob; default: the tab's origin + path), `set` and `note`. Saved edits replay in creation order: CSS saved before any HTML/JS edit goes in at commit, the rest at DOMContentLoaded, and HTML edits again after load (for pages that hydrate).

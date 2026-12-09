@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBundle, parseBundle, previewBundle, freeName } from '../extension/lib/bundle.js';
+import { makeBundle, parseBundle, previewBundle, freeName, checkPayload } from '../extension/lib/bundle.js';
 import { createEditStore } from '../extension/edits.js';
 
 const mem = () => {
@@ -67,4 +67,32 @@ test('previewBundle lists kinds and sites, and renames clashes inside the file t
   const plan = previewBundle(b, new Set(['A']));
   assert.deepEqual(plan.map((p) => [p.name, p.kinds.js, p.sites]), [['A (2)', 1, [P]], ['A (3)', 0, ['https://b.com/*']]]);
   assert.equal(freeName('x'.repeat(40), new Set(['x'.repeat(40)])), `${'x'.repeat(36)} (2)`);
+});
+
+const COMPONENT = { name: 'btn', match: { selector: '#app > li > button' }, level: 'restyle', css: '[data-pagefork-c="btn"]{color:red}' };
+
+test('a bundle with a component edit round-trips with the payload intact; an old bundle still imports', async () => {
+  const a = createEditStore(mem());
+  await a.add({ pattern: P, kind: 'component', payload: COMPONENT, set: 'S', note: 'buttons' });
+  const text = JSON.stringify(await a.exportSets(['S']));
+  const b = createEditStore(mem());
+  const [plan] = await b.importSets(text);
+  assert.equal(plan.kinds.component, 1);
+  const [e] = await b.list();
+  assert.deepEqual([e.kind, e.payload, e.note], ['component', COMPONENT, 'buttons']);
+  const old = { format: 'live-edit-bridge/sets', version: 1, exportedAt: 'x', sets: [{ name: 'Old', edits: [{ pattern: P, kind: 'css', payload: { css: 'a{}' } }] }] };
+  assert.deepEqual((await b.importSets(JSON.stringify(old)))[0].kinds, { css: 1, html: 0, js: 0, component: 0 });
+});
+
+test('checkPayload: component needs a plain name, a selector, level restyle and css; html checks are unchanged', () => {
+  const ok = (p) => checkPayload('component', p);
+  assert.equal(ok(COMPONENT), null);
+  assert.equal(ok({ ...COMPONENT, template: '<b/>', variants: {} }), null); // room for later levels
+  assert.match(ok({ ...COMPONENT, name: 'a"b' }), /name/);
+  assert.match(ok({ ...COMPONENT, name: 'a b' }), /name/);
+  assert.match(ok({ ...COMPONENT, match: {} }), /selector/);
+  assert.match(ok({ ...COMPONENT, level: 'replace' }), /level must be restyle/);
+  assert.match(ok({ ...COMPONENT, css: '' }), /css/);
+  assert.match(checkPayload('html', { selector: 'p' }), /html needs/);
+  assert.equal(checkPayload('html', { selector: 'p', html: '<p/>' }), null);
 });

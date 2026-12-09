@@ -40,9 +40,9 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.match(client.getInstructions(), /data-pagefork-sets/);
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_html', 'use_set'],
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'use_set'],
     );
-    for (const name of ['set_html', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab']) {
+    for (const name of ['set_html', 'set_component', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);
     }

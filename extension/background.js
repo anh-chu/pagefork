@@ -2,6 +2,7 @@ import { delayFor, nextAttempt } from './lib/backoff.js';
 import { createEditStore } from './edits.js';
 import { createSessions } from './cdp.js';
 import { createCommands } from './commands.js';
+import { pageforkComponents } from './components.js';
 import { createMarks, IDLE_COLOR } from './marks.js';
 import { urlMatches } from './lib/match.js';
 import { originPattern } from './lib/access.js';
@@ -63,6 +64,11 @@ const page = {
       },
     }),
 };
+// The component runtime: a content script in the isolated world, injected by chrome.scripting (no debugger).
+const runtime = {
+  run: async (tabId, msg) =>
+    (await chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func: pageforkComponents, args: [msg] }))[0]?.result,
+};
 // Site access is optional (granted from the popup or settings page), checked per page.
 const access = {
   has: async (url) => {
@@ -70,7 +76,7 @@ const access = {
     return Boolean(o) && chrome.permissions.contains({ origins: [o] });
   },
 };
-const { commands, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, sessions, marks, page, access });
+const { commands, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, marks, page, access });
 const quiet = (p) => p.catch((err) => console.warn('badge', err.message));
 
 // Listeners are registered at top level so a navigation wakes a suspended service worker.
@@ -115,7 +121,7 @@ chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {
   if (!origins.length) return;
   for (const t of await chrome.tabs.query({})) {
     if (!(await access.has(t.url ?? ''))) continue;
-    if ((await store.matching(t.url, ['css', 'html', 'js'])).length) chrome.tabs.reload(t.id);
+    if ((await store.matching(t.url, ['css', 'html', 'js', 'component'])).length) chrome.tabs.reload(t.id);
   }
 });
 // First install: open settings, where the bridge address, token and site access are set up.

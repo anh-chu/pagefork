@@ -2,7 +2,7 @@
 export const FORMAT = 'pagefork/sets';
 const OLD_FORMAT = 'live-edit-bridge/sets'; // files exported before the rename still import
 export const VERSION = 1;
-const KINDS = ['css', 'html', 'js'];
+const KINDS = ['css', 'html', 'js', 'component'];
 const MAX_EDITS = 500;
 
 export function makeBundle(sets, edits, exportedAt = new Date().toISOString()) {
@@ -27,6 +27,12 @@ export function checkPayload(kind, p) {
   if (!p || typeof p !== 'object') return 'payload missing';
   if (kind === 'css') return str(p.css, 200000) ? null : 'css must be a string';
   if (kind === 'js') return str(p.code, 200000) ? null : 'code must be a string';
+  if (kind === 'component') {
+    if (typeof p.name !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(p.name)) return 'name must be 1-40 letters, digits, - or _';
+    if (!str(p.match?.selector, 1000)) return 'component needs match.selector';
+    if (p.level !== 'restyle') return 'level must be restyle';
+    return str(p.css, 200000) ? null : 'css must be a string';
+  }
   if (!str(p.selector, 1000) || typeof p.html !== 'string') return 'html needs selector and html';
   return p.mode === undefined || p.mode === 'outer' || p.mode === 'inner' ? null : 'mode must be outer or inner';
 }

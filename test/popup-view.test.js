@@ -9,3 +9,7 @@ test('describeEdit: the note wins; otherwise a short line from the edit', () => 
   assert.equal(describeEdit({ kind: 'css', payload: { css: 'x'.repeat(100) } }).length, 70);
 });
 
+
+test('describeEdit: a component without a note names itself and its selector', () => {
+  assert.equal(describeEdit({ kind: 'component', payload: { name: 'btn', match: { selector: '#app > li > button' }, level: 'restyle', css: 'x{}' } }), 'Component btn (#app > li > button)');
+});

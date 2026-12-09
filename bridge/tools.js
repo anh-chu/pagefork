@@ -28,6 +28,21 @@ export const TOOLS = [
     description: 'Replace an element (outer) or its children (inner). The selector must match exactly one element.',
     shape: { tab, selector: z.string().min(1), html: z.string(), mode: z.enum(['outer', 'inner']).default('outer'), persist, pattern, set, note },
   },
+  {
+    name: 'set_component',
+    description:
+      'Mark every element matching selector with data-pagefork-c="<name>" and keep marking re-rendered and newly added ones, with no debugger. Write css against [data-pagefork-c="<name>"]; it applies to all matches. 0 matches is fine (they may appear later).',
+    shape: {
+      tab,
+      name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('component name: 1-40 letters, digits, - or _'),
+      selector: z.string().min(1).max(1000).describe('CSS selector for the instances; prefer structure over hashed class names'),
+      css: z.string().min(1).describe('css written against [data-pagefork-c="<name>"]'),
+      persist,
+      pattern,
+      set,
+      note,
+    },
+  },
   { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), persist, pattern, set, note } },
   {
     name: 'run_js',
