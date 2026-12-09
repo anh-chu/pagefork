@@ -1005,3 +1005,42 @@ test('R2 blocker 4: elements a Pagefork restyle rule hides now are not reported,
   assert.equal(kind(r, 'button'), undefined);
   assert.ok(r.clusters.every((x) => x.rect.width && x.rect.height));
 });
+
+test('R3 re-review 1: a fingerprint rule sharing a name with a selector replace rule never takes over its hidden original', { skip }, async (t) => {
+  const p = await iso(t, FOUR);
+  const shared = { ...replaceFirst, name: 'shared' };
+  await p.run({ sync: [shared] });
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  assert.equal(c.count, 3);
+  await p.run({ sync: [shared], live: { name: 'shared', fingerprint: c.fingerprint } });
+  await p.frames(2);
+  const s = await p.page.evaluate(() => ({ reps: document.querySelectorAll('.rep').length, marked: document.querySelectorAll('#g > button[data-pagefork-c="shared"]:not([data-pagefork-hidden])').length }));
+  assert.deepEqual(s, { reps: 1, marked: 3 });
+});
+
+test('R3 re-review 2: an element a restyle rule hides is neither counted nor matched by a fingerprint', { skip }, async (t) => {
+  const p = await iso(t, `${FOUR}<style>[data-pagefork-c="hide"]{display:none}</style>`);
+  const hide = { id: 'h', name: 'hide', selector: '#g > button:first-child' };
+  await p.run({ sync: [hide] });
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  assert.equal(c.count, 3);
+  assert.equal((await p.run({ checkFingerprint: c.fingerprint })).count, 3);
+  await p.run({ sync: [hide], live: { name: 'other', fingerprint: c.fingerprint } });
+  await p.frames(2);
+  assert.deepEqual(await p.page.evaluate(() => [document.querySelectorAll('[data-pagefork-c="other"]').length, document.querySelector('#g > button').offsetWidth]), [3, 0]);
+});
+
+test('R3 re-review 3: a new rule with the same fingerprint does not inherit the old rule\'s members', { skip }, async (t) => {
+  const p = await iso(t, FOUR);
+  const c4 = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  await p.run({ sync: [fpRule(c4.fingerprint, { id: 'old', name: 'old' })] });
+  await p.frames(2);
+  await p.page.evaluate(() => { document.querySelector('#g > button').style.padding = '25px'; });
+  await p.frames(2);
+  const c3 = kind(await p.run({ detect: { minCount: 3 } }), 'button', 3);
+  assert.ok(c3);
+  assert.equal((await p.run({ checkFingerprint: c3.fingerprint })).count, 3);
+  await p.run({ sync: [fpRule(c3.fingerprint, { id: 'new', name: 'new' })] });
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-c="new"]').length), 3);
+});

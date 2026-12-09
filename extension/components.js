@@ -15,6 +15,7 @@ export function pageforkComponents(msg) {
   const REP = 'data-pagefork-r'; // root of a replacement (value: component name)
   const INS = 'data-pagefork-i'; // root of a reshape insert
   const KEY = 'data-pagefork-k'; // render key: what the node was rendered from
+  const RID = 'data-pagefork-rid'; // id of the rule a replacement or insert was rendered for
   const HID = 'data-pagefork-hidden'; // on hidden originals; value: the inline display it had before
   const RT = 'data-pagefork-rt'; // on <html>: generation of the newest runtime world
   const OURS = `[${REP}],[${INS}],[${KEY}]`; // KEY outlives a page stripping the root marker, so a stripped node is still ours
@@ -76,6 +77,7 @@ export function pageforkComponents(msg) {
     return s;
   };
   const tagOf = (f) => f.slice(0, f.indexOf('|'));
+  const rk = (r) => `${r.id}\u0001${r.fingerprint}`; // fingerprint membership is per rule: a new rule never inherits another's members
   // null for an element that is not visible or has no size.
   const fpRaw = (el) => {
     if (!el.checkVisibility({ visibilityProperty: true })) return null;
@@ -112,10 +114,15 @@ export function pageforkComponents(msg) {
     }
     return out;
   };
+  // What the page shows now (a restyle rule may hide an element): fingerprints are read with our marks off, so this is checked after.
+  const shownNow = (e) => {
+    const r = e.getBoundingClientRect();
+    return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.height > 0;
+  };
   const withTag = (tag) => [...document.getElementsByTagName(tag)].filter((e) => !e.closest(OURS));
   const byFingerprint = (f) => {
     const read = readFingerprints(withTag(tagOf(f)).filter((e) => !e.hasAttribute(HID))); // a hidden original belongs to its replacement's rule
-    return [...read].filter(([, v]) => v === f).map(([e]) => e);
+    return [...read].filter(([e, v]) => v === f && shownNow(e)).map(([e]) => e);
   };
   // Takes back the records our own churn queued, unless the page made one as well (then a pass is due).
   const settleChurn = () => {
@@ -132,9 +139,7 @@ export function pageforkComponents(msg) {
     const read = readFingerprints(els);
     // Fingerprints are read with our marks off; what the page shows now (a restyle rule may hide a member) decides what is reported.
     for (const [e, f] of read) {
-      if (f === null) continue;
-      const r = e.getBoundingClientRect();
-      if (!e.checkVisibility({ visibilityProperty: true }) || !r.width || !r.height) read.set(e, null);
+      if (f !== null && !shownNow(e)) read.set(e, null);
     }
     const groups = new Map();
     for (const [e, f] of read) {
@@ -305,6 +310,7 @@ export function pageforkComponents(msg) {
       }
     }
     root.setAttribute(r.level === 'replace' ? REP : INS, r.name);
+    if (r.id !== undefined) root.setAttribute(RID, r.id);
     return root;
   };
 
@@ -347,29 +353,34 @@ export function pageforkComponents(msg) {
     // until it is replaced, and the page cannot flash a replaced original back. Upgrade path: re-read on class/style mutations.
     const heldBack = [];
     let unmatched = 0;
-    const fps = [...new Set(rules.filter((r) => r.fingerprint !== undefined).map((r) => r.fingerprint))];
-    const fpFound = new Map(fps.map((f) => [f, []]));
+    const fpRules = rules.filter((r) => r.fingerprint !== undefined);
+    const fps = [...new Set(fpRules.map(rk))];
+    const fpOf = new Map(fpRules.map((r) => [rk(r), r.fingerprint]));
+    const fpFound = new Map(fps.map((k) => [k, []]));
     if (fps.length) {
-      const tags = new Set(fps.map(tagOf));
+      const tags = new Set(fpRules.map((r) => tagOf(r.fingerprint)));
       const cands = [...tags].flatMap(withTag);
       const known = (el) => fps.some((f) => S.fpm.get(f)?.has(el));
       // An original hidden by another rule is that rule's: it is not taken over unless this fingerprint's own rule holds it
       // (known, or paired with a replacement of that rule's name, as after a newer world took over).
-      const names = new Set(rules.filter((r) => r.fingerprint !== undefined).map((r) => r.name));
-      const theirs = (el) => el.hasAttribute(HID) && !known(el) && !names.has(el.nextElementSibling?.getAttribute(REP));
+      const ids = new Set(fpRules.map((r) => String(r.id)));
+      const theirs = (el) => el.hasAttribute(HID) && !known(el) && !ids.has(el.nextElementSibling?.getAttribute(RID));
       for (const el of cands) if (theirs(el)) heldBack.push(el);
       const fresh = cands.filter((el) => !known(el) && !theirs(el));
       if (fresh.length) {
         for (const [el, v] of readFingerprints(fresh)) {
-          if (v === null || !fpFound.has(v)) {
+          const keys = v === null || (!el.hasAttribute(HID) && !shownNow(el)) ? [] : fps.filter((k) => fpOf.get(k) === v);
+          if (!keys.length) {
             unmatched += 1;
             continue;
           }
-          if (!S.fpm.has(v)) S.fpm.set(v, new WeakSet());
-          S.fpm.get(v).add(el);
+          for (const k of keys) {
+            if (!S.fpm.has(k)) S.fpm.set(k, new WeakSet());
+            S.fpm.get(k).add(el);
+          }
         }
       }
-      for (const el of cands) for (const f of fps) if (el.localName === tagOf(f) && S.fpm.get(f)?.has(el)) fpFound.get(f).push(el);
+      for (const el of cands) for (const k of fps) if (el.localName === tagOf(fpOf.get(k)) && S.fpm.get(k)?.has(el)) fpFound.get(k).push(el);
     }
     for (const r of rules) {
       const level = r.level ?? 'restyle';
@@ -380,7 +391,7 @@ export function pageforkComponents(msg) {
       }
       let found;
       try {
-        found = r.fingerprint !== undefined ? fpFound.get(r.fingerprint) : document.querySelectorAll(r.selector); // a bad selector (imported, edited) must not stop the others
+        found = r.fingerprint !== undefined ? fpFound.get(rk(r)) : document.querySelectorAll(r.selector); // a bad selector (imported, edited) must not stop the others
       } catch {
         continue;
       }
@@ -490,7 +501,7 @@ export function pageforkComponents(msg) {
   const fpKey = JSON.stringify([...S.saved, ...S.live].map((r) => [r.id, r.fingerprint ?? null]));
   if (fpKey !== S.fpKey) {
     S.fpKey = fpKey; // the rule list changed: a fingerprint no rule wants any more is forgotten; the others keep their members
-    const wanted = new Set([...S.saved, ...S.live].map((r) => r.fingerprint));
+    const wanted = new Set([...S.saved, ...S.live].filter((r) => r.fingerprint !== undefined).map(rk));
     for (const f of S.fpm.keys()) if (!wanted.has(f)) S.fpm.delete(f);
   }
   stamp();
