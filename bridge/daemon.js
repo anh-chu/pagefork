@@ -96,9 +96,13 @@ export function createDaemon({
     },
     set_component: async (a) => {
       const tab = await target(a.tab);
-      const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, css: a.css, level: a.level, template: a.template, position: a.position, variants: a.variants, variant: a.variant, ...persisted(a, tab) });
+      const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, fingerprint: a.fingerprint, css: a.css, level: a.level, template: a.template, position: a.position, variants: a.variants, variant: a.variant, ...persisted(a, tab) });
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
+    },
+    detect_components: async (a) => {
+      const tab = await target(a.tab);
+      return json(await call('detect_components', { tabId: tab.id, minCount: a.minCount, limit: a.limit }));
     },
     use_variant: async (a) => {
       const set = a.set ?? 'default';

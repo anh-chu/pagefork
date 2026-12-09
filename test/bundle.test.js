@@ -123,3 +123,26 @@ test('a bundle with reshape, replace and variants round-trips through export and
   await c.importSets(file);
   assert.deepEqual((await c.list())[0].payload, payload);
 });
+
+// ---- slice 3: fingerprint components
+const FPC = { name: 'btn', match: { fingerprint: 'button||span,|inline-block|8px' }, level: 'replace', css: 'x{}', template: '<b>{{text}}</b>', variants: { a: { css: 'y{}' } }, variant: 'a' };
+
+test('a fingerprint component with variants round-trips export -> parse -> import', async () => {
+  const from = createEditStore(mem());
+  await from.add({ pattern: P, kind: 'component', payload: FPC, set: 'fp' });
+  const to = createEditStore(mem());
+  await to.importSets(JSON.stringify(await from.exportSets(['fp'])));
+  assert.deepEqual((await to.list())[0].payload, FPC);
+});
+
+test('checkPayload: a component needs exactly one of match.selector or match.fingerprint (at most 10000 chars); selector-only payloads still pass', () => {
+  const base = { name: 'btn', css: 'x{}', level: 'restyle' };
+  assert.equal(checkPayload('component', { ...base, match: { selector: 'button' } }), null);
+  assert.equal(checkPayload('component', { ...base, match: { fingerprint: 'f' } }), null);
+  assert.equal(checkPayload('component', { ...base, match: { fingerprint: 'f'.repeat(10000) } }), null);
+  const both = 'component needs exactly one of match.selector or match.fingerprint';
+  assert.equal(checkPayload('component', { ...base, match: { selector: 'b', fingerprint: 'f' } }), both);
+  assert.equal(checkPayload('component', { ...base, match: {} }), both);
+  assert.match(checkPayload('component', { ...base, match: { fingerprint: 'f'.repeat(10001) } }), /fingerprint/);
+  assert.equal(componentConfig({ ...base, match: { fingerprint: 'f' } }).fingerprint, 'f');
+});

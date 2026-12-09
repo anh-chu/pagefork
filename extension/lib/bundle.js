@@ -31,7 +31,7 @@ const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 export function componentConfig(p, v = p.variant) {
   const o = (v !== undefined && p.variants?.[v]) || {};
   const pick = (k) => (o[k] !== undefined ? o[k] : p[k]);
-  return { name: p.name, selector: p.match.selector, level: pick('level'), css: pick('css'), template: pick('template'), position: pick('position') };
+  return { name: p.name, selector: p.match.selector, ...(p.match.fingerprint !== undefined && { fingerprint: p.match.fingerprint }), level: pick('level'), css: pick('css'), template: pick('template'), position: pick('position') };
 }
 
 function checkConfig(c, where) {
@@ -43,7 +43,11 @@ function checkConfig(c, where) {
 
 function checkComponent(p) {
   if (typeof p.name !== 'string' || !NAME.test(p.name)) return 'name must be 1-40 letters, digits, - or _';
-  if (!str(p.match?.selector, 1000)) return 'component needs match.selector';
+  const hasSel = p.match?.selector !== undefined;
+  const hasFp = p.match?.fingerprint !== undefined;
+  if (hasSel === hasFp) return 'component needs exactly one of match.selector or match.fingerprint';
+  if (hasSel && !str(p.match.selector, 1000)) return 'match.selector must be a string of 1-1000 characters';
+  if (hasFp && !str(p.match.fingerprint, 10000)) return 'match.fingerprint must be a string of 1-10000 characters';
   if (!str(p.css, 200000)) return 'css must be a string';
   if (p.template !== undefined && !str(p.template, 200000)) return 'template must be a string';
   if (p.position !== undefined && !POSITIONS.includes(p.position)) return 'position must be before, after, prepend or append';

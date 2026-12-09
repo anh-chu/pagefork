@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Detect fixture</title>
+<style id="s"></style>
+<div id="app"></div>
+<script>
+  // CSS-in-JS style: every render() regenerates the hashed class names and rewrites the stylesheet keyed on them.
+  // data-t is test-only: it tags the nodes a detection is expected to report; the runtime never reads it.
+  // Kinds: 12 visible buttons (7 standalone, 1 in each of 5 cards), 5 cards, 4 badges (2 standalone, 2 inside cards),
+  // 2 pills. Three more buttons are hidden, visibility:hidden and zero-size. Every instance has its own label.
+  const hash = () => `c-${Math.random().toString(36).slice(2, 8)}`;
+  window.render = () => {
+    const [b, c, g, pl, z] = [hash(), hash(), hash(), hash(), hash()];
+    document.getElementById('s').textContent = `
+      .${b}{padding:8px 16px;border:1px solid rgb(0,0,255);border-radius:4px;background:rgb(0,0,255);color:rgb(255,255,255);font:600 14px sans-serif}
+      .${c}{padding:16px;border:1px solid rgb(200,200,200);border-radius:8px;margin:4px}
+      .${g}{display:inline-block;padding:2px 8px;border-radius:10px;background:rgb(255,220,0);font-weight:700}
+      .${pl}{padding:1px 6px;border:1px dashed rgb(0,128,0);font-style:normal}
+      .${z}{width:0;height:0;padding:0;border:0;overflow:hidden}`;
+    const btn = (i) => `<button class="${b}" data-t="button">Buy ${i}</button>`;
+    const badge = (t) => `<span class="${g}" data-t="badge">${t}</span>`;
+    const card = (i) => `<div class="${c}" data-t="card"><h3>Title ${i}</h3><div><p>Text ${i} ${i < 2 ? badge(`New ${i}`) : ''}</p></div>${btn(`card ${i}`)}</div>`;
+    document.getElementById('app').innerHTML = [
+      '<div>', ...Array.from({ length: 7 }, (_, i) => btn(i)), '</div>',
+      ...Array.from({ length: 5 }, (_, i) => card(i)),
+      '<div>', badge('Hot'), badge('Sale'), '</div>',
+      `<div><em class="${pl}">pill a</em> <em class="${pl}">pill b</em></div>`,
+      `<section style="display:none"><button class="${b}">hidden</button></section>`,
+      `<aside><button class="${b}" style="visibility:hidden">invisible</button></aside>`,
+      `<footer><button class="${z}">zero</button></footer>`,
+    ].join('');
+  };
+  window.render();
+</script>

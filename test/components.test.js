@@ -670,3 +670,287 @@ test('R5: a reshape variant that inserts a form control can switch to replace on
   await p.page.evaluate(() => { document.querySelector('#app > li').append(document.createElement('input')); });
   assert.equal((await p.run({ sync: [rep] })).skipped, 1);
 });
+
+// ---- slice 3: detect_components and fingerprint matching
+const DETECT = readFileSync(new URL('./fixtures/detect.html', import.meta.url), 'utf8');
+const NAT = '[data-pagefork-c="x"]{background:rgb(255,0,0);padding:20px;color:rgb(0,0,0);font-size:30px;border-radius:0}'; // changes every fingerprinted style
+const clustersOf = (r) => r.clusters.map((c) => [c.id, c.count]);
+const kind = (r, tag, count) => r.clusters.find((c) => c.fingerprint.startsWith(`${tag}|`) && (count === undefined || c.count === count));
+const fpRule = (fingerprint, over = {}) => ({ id: 'e1', name: 'x', fingerprint, ...over });
+// marked nodes equal the nodes the fixture tagged data-t=<k>
+const markedIs = (page, k) => page.evaluate((k) => {
+  const m = [...document.querySelectorAll('[data-pagefork-c]')];
+  const e = [...document.querySelectorAll(`[data-t="${k}"]`)];
+  return m.length === e.length && m.every((x) => e.includes(x));
+}, k);
+
+for (const [label, harness] of [['page world', (t) => open(t, DETECT)], ['isolated world', (t) => iso(t, DETECT)]]) {
+  test(`R1: detect finds each kind as one cluster of exactly its instances; ids survive a re-render (${label})`, { skip }, async (t) => {
+    const p = await harness(t);
+    const r = await p.run({ detect: { minCount: 3 } });
+    const [btn, card, badge] = [kind(r, 'button'), kind(r, 'div', 5), kind(r, 'span')];
+    assert.deepEqual([btn.count, card.count, badge.count], [12, 5, 4]);
+    assert.equal(r.clusters.filter((c) => c.fingerprint.startsWith('button|')).length, 1, 'the hidden, invisible and zero-size buttons are not a cluster of their own');
+    assert.equal(kind(r, 'em'), undefined, 'two pills are below minCount');
+    for (const [c, k] of [[btn, 'button'], [card, 'card'], [badge, 'badge']]) {
+      await p.run({ sync: [fpRule(c.fingerprint)] });
+      assert.equal(await markedIs(p.page, k), true, `${k}: members are exactly the tagged instances`);
+      await p.run({ sync: [] });
+    }
+    await p.page.evaluate(() => window.render());
+    const again = await p.run({ detect: { minCount: 3 } });
+    assert.deepEqual(clustersOf(again), clustersOf(r), 'same ids and counts after a re-render');
+    assert.deepEqual([btn.name, card.name, badge.name], ['button', 'div', 'span']);
+    const two = await p.run({ detect: { minCount: 2 } });
+    assert.equal(kind(two, 'em').count, 2);
+    assert.match(btn.sampleHtml, /^<button/);
+    assert.ok(btn.rect.width > 0 && btn.rect.height > 0);
+  });
+}
+
+test('R1: the nested button inside a card and the card are both reported', { skip }, async (t) => {
+  const p = await open(t, DETECT);
+  const r = await p.run({ detect: { minCount: 3 } });
+  assert.ok(kind(r, 'button', 12) && kind(r, 'div', 5));
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-t="card"] [data-t="button"]').length), 5);
+});
+
+test('R2: after replace and reshape no cluster contains our own replacements, inserts or hidden originals, and detect leaves the page as it found it', { skip }, async (t) => {
+  const p = await iso(t, DETECT);
+  const fp = kind(await p.run({ detect: { minCount: 3 } }), 'button').fingerprint;
+  for (const rule of [fpRule(fp, { level: 'replace', template: '<button class="rep">{{text}}</button>' }), fpRule(fp, { level: 'reshape', position: 'after', template: '<i class="ins">+</i>' })]) {
+    await p.run({ sync: [rule] });
+    await p.frames(2);
+    // attribute order may change (a mark is taken off and put back); what each element carries must not
+    const dom = () => p.page.evaluate(() => [...document.body.querySelectorAll('*')].map((e) => `${e.localName}[${[...e.attributes].map((a) => `${a.name}=${a.value}`).sort()}]`).join('\n'));
+    const before = await dom();
+    const passes = await p.passes();
+    const r = await p.run({ detect: { minCount: 2 } });
+    assert.equal(kind(r, 'i'), undefined, 'inserts are excluded');
+    if (rule.level === 'replace') assert.equal(kind(r, 'button'), undefined, 'replacements and hidden originals are excluded');
+    for (const tag of ['html', 'head', 'body']) assert.equal(kind(r, tag), undefined);
+    assert.equal(await dom(), before, 'marks and inline display are back as they were');
+    assert.equal(await p.page.evaluate(() => document.adoptedStyleSheets.length), 0);
+    await p.page.waitForTimeout(300);
+    assert.equal(await p.passes(), passes, 'detect schedules no pass');
+  }
+});
+
+test('R2: 10,000 elements are detected within 1.5 s; limit cuts to the largest clusters; sampleHtml is cut to 2000 characters (measured number is printed)', { skip }, async (t) => {
+  const big = `<div class="big">${'<i>x</i>'.repeat(400)}</div>`;
+  const html = `<!doctype html><body>${'<div class="k"><h3>t</h3><p>p</p><span>s</span><button>b</button></div>'.repeat(2000)}${big.repeat(3)}</body>`;
+  const p = await open(t, html);
+  const n = await p.page.evaluate(() => document.querySelectorAll('*').length);
+  assert.ok(n >= 10000, `${n} elements`);
+  const [ms, r] = await p.page.evaluate(([fn, msg]) => { const s = performance.now(); const out = globalThis.eval(`(${fn})`)(msg); return [performance.now() - s, out]; }, [pageforkComponents.toString(), { detect: { minCount: 3, limit: 30 } }]);
+  console.log(`# detect on ${n} elements: ${ms.toFixed(0)} ms, ${r.clusters.length} clusters`);
+  assert.ok(ms < 1500, `${ms} ms`);
+  const two = await p.run({ detect: { minCount: 3, limit: 2 } });
+  assert.equal(two.clusters.length, 2);
+  assert.ok(two.clusters[0].count >= two.clusters[1].count);
+  const sample = r.clusters.find((c) => c.fingerprint.startsWith('div|') && c.sampleHtml.includes('class="big"'));
+  assert.equal(sample.sampleHtml.length, 2000);
+  assert.ok(r.clusters.every((c) => c.sampleHtml.length <= 2000));
+  assert.ok(sample.rect.width > 0);
+});
+
+test('selector derivation: a tag path that matches exactly the members is returned; otherwise null', { skip }, async (t) => {
+  const p = await open(t, DETECT);
+  const r = await p.run({ detect: { minCount: 3 } });
+  const btn = kind(r, 'button');
+  assert.ok(btn.selector, 'the hidden buttons sit in section, aside and footer, so div>button singles the members out');
+  assert.equal(await p.page.evaluate((s) => [...document.querySelectorAll(s)].every((e) => e.dataset.t === 'button') && document.querySelectorAll(s).length, btn.selector), 12);
+  assert.ok(!/\.|#|c-/.test(btn.selector), 'tag names only');
+  const q = await open(t, `<!doctype html><style>.a{font-weight:700;color:rgb(255,0,0)}.b{font-weight:400;color:rgb(0,0,255)}</style>
+    <div><span class="a">1</span><span class="a">2</span><span class="a">3</span><span class="b">4</span><span class="b">5</span><span class="b">6</span></div>`);
+  const clusters = (await q.run({ detect: { minCount: 3 } })).clusters.filter((c) => c.fingerprint.startsWith('span|'));
+  assert.equal(clusters.length, 2);
+  assert.deepEqual(clusters.map((c) => c.selector), [null, null]);
+  assert.deepEqual(clusters.map((c) => c.name), ['span', 'span-2']);
+});
+
+for (const level of ['restyle', 'reshape', 'replace']) {
+  test(`R3: a detected fingerprint marks exactly the cluster's members at ${level} and keeps them through re-renders with no idle passes`, { skip }, async (t) => {
+    const p = await iso(t, DETECT);
+    const btn = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+    const rule = fpRule(btn.fingerprint, level === 'restyle' ? {} : level === 'reshape' ? { level, position: 'after', template: '<i class="ins">+</i>' } : { level, template: '<button class="rep">{{text}}</button>' });
+    const state = () => p.page.evaluate(() => ({ marked: document.querySelectorAll('[data-pagefork-c]').length, reps: document.querySelectorAll('[data-pagefork-r]').length, ins: document.querySelectorAll('[data-pagefork-i]').length, hidden: document.querySelectorAll('[data-pagefork-hidden]').length, extra: document.querySelectorAll('[data-pagefork-c]:not([data-t="button"])').length }));
+    const want = { marked: 12, reps: level === 'replace' ? 12 : 0, ins: level === 'reshape' ? 12 : 0, hidden: level === 'replace' ? 12 : 0, extra: 0 };
+    assert.equal((await p.run({ sync: [rule] })).count, btn.count);
+    assert.deepEqual(await state(), want);
+    for (let i = 0; i < 3; i++) {
+      await p.page.evaluate(() => window.render());
+      await p.frames(2);
+      assert.deepEqual(await state(), want, `after re-render ${i + 1}`);
+    }
+    const idle = await p.passes();
+    await p.page.waitForTimeout(500);
+    assert.equal(await p.passes(), idle, 'idle: no passes');
+  });
+}
+
+test('R3 feedback guards: component css that restyles every fingerprinted property, plus page transitions, neither unmarks the members nor changes what detect reports', { skip }, async (t) => {
+  const p = await iso(t, DETECT);
+  await p.page.addStyleTag({ content: 'button{transition:all .3s}' });
+  const before = await p.run({ detect: { minCount: 3 } });
+  await p.page.addStyleTag({ content: NAT });
+  const btn = kind(before, 'button');
+  for (const rule of [fpRule(btn.fingerprint), fpRule(btn.fingerprint, { level: 'replace', template: '<button class="rep">{{text}}</button>' })]) {
+    await p.run({ sync: [rule] });
+    for (let i = 0; i < 3; i++) {
+      await p.page.evaluate(() => window.render());
+      await p.frames(2);
+      assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-c]').length), 12, `${rule.level ?? 'restyle'} round ${i}`);
+    }
+    // hidden originals are not reported, so a replace leaves no button cluster; at restyle the natural look is read back
+    if (!rule.level) assert.deepEqual(clustersOf(await p.run({ detect: { minCount: 3 } })), clustersOf(before));
+    await p.run({ sync: [] });
+  }
+});
+
+for (const level of ['restyle', 'replace']) {
+  test(`R3 recovery: a newer world takes over while marks and css are on the page (${level}); the count holds and every original is hidden and paired`, { skip }, async (t) => {
+    const p = await iso(t, DETECT);
+    const btn = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+    await p.page.addStyleTag({ content: NAT });
+    const rule = fpRule(btn.fingerprint, level === 'restyle' ? {} : { level, template: '<button class="rep">{{text}}</button>' });
+    await p.run({ sync: [rule] });
+    const b = await p.world();
+    assert.equal((await b.run({ sync: [rule] })).count, 12);
+    await p.frames(2);
+    const state = () => p.page.evaluate(() => ({ marked: document.querySelectorAll('[data-pagefork-c]').length, reps: document.querySelectorAll('[data-pagefork-r]').length, paired: [...document.querySelectorAll('[data-pagefork-r]')].every((r) => r.previousElementSibling?.hasAttribute('data-pagefork-hidden')), hidden: document.querySelectorAll('[data-pagefork-hidden]').length }));
+    const want = { marked: 12, reps: level === 'replace' ? 12 : 0, paired: true, hidden: level === 'replace' ? 12 : 0 };
+    assert.deepEqual(await state(), want);
+    await p.page.evaluate(() => window.render());
+    await p.frames(2);
+    assert.deepEqual(await state(), want, 'and after a re-render');
+    assert.equal(await b.passes() > 0, true);
+  });
+}
+
+test('R3 partial re-render inside a styled ancestor: cards stay marked and a re-rendered badge is matched again', { skip }, async (t) => {
+  const p = await iso(t, DETECT);
+  const r = await p.run({ detect: { minCount: 3 } });
+  const [card, badge] = [kind(r, 'div', 5), kind(r, 'span')];
+  await p.page.addStyleTag({ content: '[data-pagefork-c="card"]{color:rgb(200,0,0);font-size:22px}' });
+  await p.run({ sync: [fpRule(card.fingerprint, { id: 'e1', name: 'card' }), fpRule(badge.fingerprint, { id: 'e2', name: 'badge' })] });
+  const count = (n) => p.page.evaluate((n) => document.querySelectorAll(`[data-pagefork-c="${n}"]`).length, n);
+  assert.deepEqual([await count('card'), await count('badge')], [5, 4]);
+  await p.page.evaluate(() => { document.querySelector('[data-t="card"] p').innerHTML = `Again <span style="${document.querySelector('[data-t="badge"]').getAttribute('style') ?? ''}" class="${document.querySelector('[data-t="badge"]').className}" data-t="badge">fresh</span>`; });
+  await p.frames(2);
+  assert.deepEqual([await count('card'), await count('badge')], [5, 4]);
+  assert.equal(await p.page.evaluate(() => document.querySelector('[data-t="badge"]:not([data-pagefork-c])') === null), true, 'every badge is marked, including the new one');
+});
+
+test('sticky membership: a matched element whose real style changes (hover-like) in a pass stays marked and replaced; a re-rendered or new node is read fresh', { skip }, async (t) => {
+  const p = await iso(t, DETECT);
+  const btn = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+  await p.page.addStyleTag({ content: '.hot{background:rgb(1,2,3)!important}' });
+  await p.run({ sync: [fpRule(btn.fingerprint, { level: 'replace', template: '<button class="rep">{{text}}</button>' })] });
+  const state = () => p.page.evaluate(() => ({ reps: document.querySelectorAll('[data-pagefork-r]').length, hidden: document.querySelectorAll('[data-pagefork-hidden]').length }));
+  assert.deepEqual(await state(), { reps: 12, hidden: 12 });
+  const passes = await p.passes();
+  await p.page.evaluate(() => { document.querySelector('[data-pagefork-hidden]').classList.add('hot'); document.body.append(document.createElement('div')); }); // a page mutation in the same task
+  await p.frames(3);
+  assert.ok((await p.passes()) > passes, 'a pass ran');
+  assert.deepEqual(await state(), { reps: 12, hidden: 12 });
+  assert.equal(await p.page.evaluate(() => document.querySelector('.hot').hasAttribute('data-pagefork-hidden')), true);
+  // a new node with the same look is matched; one that looks different is not
+  await p.page.evaluate(() => {
+    const b = [...document.querySelectorAll('[data-t="button"]')].find((x) => !x.hasAttribute('data-pagefork-r') && !x.matches('.hot'));
+    b.after(Object.assign(b.cloneNode(true), { textContent: 'new' }), Object.assign(document.createElement('button'), { textContent: 'plain' }));
+  });
+  await p.frames(3);
+  assert.deepEqual(await state(), { reps: 13, hidden: 13 });
+});
+
+test('R3 form refusal: checkFingerprint on an input cluster counts forms === count, and a replace sync skips them', { skip }, async (t) => {
+  const html = `<!doctype html><style>input{padding:4px;border:1px solid rgb(0,0,0)}</style><div>${Array.from({ length: 4 }, (_, i) => `<input value="v${i}">`).join('')}</div>`;
+  const p = await iso(t, html);
+  const c = kind(await p.run({ detect: { minCount: 3 } }), 'input');
+  assert.deepEqual(await p.run({ checkFingerprint: c.fingerprint }), { count: 4, forms: 4 });
+  await p.run({ sync: [fpRule(c.fingerprint, { level: 'replace', template: '<input class="rep">' })] });
+  assert.deepEqual(await p.page.evaluate(() => [document.querySelectorAll('[data-pagefork-r]').length, globalThis.__pageforkComponents?.skipped]), [0, undefined]);
+  assert.equal(await p.ev('globalThis.__pageforkComponents.skipped'), 4);
+});
+
+test('failure: a fingerprint that matches nothing marks nothing; checkFingerprint reports a template error', { skip }, async (t) => {
+  const p = await iso(t, DETECT);
+  assert.equal((await p.run({ sync: [fpRule('button|nothing')] })).count, 0);
+  assert.deepEqual(await p.run({ checkFingerprint: 'button|nothing' }), { count: 0, forms: 0 });
+  assert.deepEqual(await p.run({ checkFingerprint: 'button|nothing', templates: ['<p>a</p><p>b</p>'] }), { templateError: 'a template needs exactly one root element' });
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-c]').length), 0);
+});
+
+for (const level of ['restyle', 'replace']) {
+  test(`R3 timing: 1000 fingerprint-matched instances x 10 re-renders finish within 2 s at ${level} (measured number is printed)`, { skip }, async (t) => {
+    const p = await iso(t, REPLACE);
+    const btn = kind(await p.run({ detect: { minCount: 3 } }), 'button');
+    assert.equal(btn.count, 1000);
+    await p.run({ sync: [fpRule(btn.fingerprint, level === 'restyle' ? {} : { level, template: '<button class="rep">{{text}}</button>' })] });
+    const sel = level === 'restyle' ? '[data-pagefork-c]' : '[data-pagefork-r]';
+    const ms = await p.page.evaluate(async (sel) => {
+      const start = performance.now();
+      for (let i = 0; i < 10; i++) {
+        window.render(1000);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        if (document.querySelectorAll(sel).length !== 1000) throw new Error(`round ${i}: ${document.querySelectorAll(sel).length}`);
+      }
+      return performance.now() - start;
+    }, sel);
+    console.log(`# fingerprint ${level}: 10 x 1000 re-renders: ${ms.toFixed(0)} ms`);
+    assert.ok(ms < 2000, `${ms} ms`);
+  });
+}
+
+for (const level of ['restyle', 'replace']) {
+  test(`R3 timing (not asserted): 1000 matches among 10,000 same-tag buttons, 10 re-renders, ${level}`, { skip }, async (t) => {
+    const html = `<!doctype html><style>.o{padding:2px}.m{padding:9px}</style><div id="o">${'<button class="o">o</button>'.repeat(9000)}</div><div id="m"></div>
+      <script>window.render = () => { document.getElementById('m').innerHTML = '<button class="m">m</button>'.repeat(1000); }; window.render();</script>`;
+    const p = await iso(t, html);
+    const m = kind(await p.run({ detect: { minCount: 3 } }), 'button', 1000);
+    await p.run({ sync: [fpRule(m.fingerprint, level === 'restyle' ? {} : { level, template: '<button class="rep">{{text}}</button>' })] });
+    const sel = level === 'restyle' ? '[data-pagefork-c]' : '[data-pagefork-r]';
+    const ms = await p.page.evaluate(async (sel) => {
+      const start = performance.now();
+      for (let i = 0; i < 10; i++) {
+        window.render();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        if (document.querySelectorAll(sel).length !== 1000) throw new Error(`round ${i}: ${document.querySelectorAll(sel).length}`);
+      }
+      return performance.now() - start;
+    }, sel);
+    console.log(`# 1000 among 10,000 same-tag, ${level}: ${ms.toFixed(0)} ms`);
+  });
+}
+
+async function editor(t, payload) {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const ext = (f) => readFileSync(new URL(`../extension/${f}`, import.meta.url), 'utf8');
+  await page.route('http://editor.test/**', (r) => {
+    const f = new URL(r.request().url()).pathname.slice(1).split('?')[0];
+    r.fulfill({ contentType: f.endsWith('.js') ? 'text/javascript' : 'text/html', body: ext(f) });
+  });
+  await page.addInitScript((edit) => {
+    window.sent = [];
+    window.chrome = { runtime: { sendMessage: async (m) => (window.sent.push(m), m.type === 'setEdits' ? { ok: true, result: { edits: [edit], overview: '' } } : { ok: true, result: { needReload: 0 } }) } };
+  }, { id: 'e1', kind: 'component', pattern: 'https://a.com/*', payload });
+  await page.goto('http://editor.test/editor.html?set=S');
+  await page.waitForSelector('.edit');
+  return page;
+}
+
+test('set editor: a fingerprint row shows it read-only, has no selector input, saves unchanged, and editing css leaves match alone', { skip }, async (t) => {
+  const payload = { name: 'btn', match: { fingerprint: 'button||span,|inline-block|8px' }, level: 'replace', template: '<b>{{text}}</b>', css: '[data-pagefork-c="btn"]{color:red}', variants: { a: { css: 'y{}' } } };
+  const page = await editor(t, payload);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.edit label')].map((l) => l.textContent)), ['Pages', 'Note', 'Fingerprint', 'CSS', 'Template']);
+  assert.deepEqual(await page.evaluate(() => { const i = [...document.querySelectorAll('.edit input')][2]; return [i.value, i.readOnly]; }), ['button||span,|inline-block|8px', true]);
+  await page.click('#save');
+  await page.waitForFunction(() => document.getElementById('status').textContent === 'Saved.');
+  assert.deepEqual((await page.evaluate(() => window.sent.find((m) => m.type === 'saveSet'))).edits[0].payload, payload);
+  await page.fill('textarea.code >> nth=0', 'a{}');
+  await page.click('#save');
+  await page.waitForFunction(() => window.sent.filter((m) => m.type === 'saveSet').length === 2);
+  assert.deepEqual((await page.evaluate(() => window.sent.filter((m) => m.type === 'saveSet')[1])).edits[0].payload, { ...payload, css: 'a{}' });
+});

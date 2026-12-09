@@ -37,7 +37,7 @@ export const TOOLS = [
   {
     name: 'set_component',
     description:
-      'Mark every element matching selector with data-pagefork-c="<name>" and keep marking re-rendered and newly added ones, with no debugger. Write css against [data-pagefork-c="<name>"]; it applies to all matches. 0 matches is fine (they may appear later). ' +
+      'Mark every element matching selector (or fingerprint, from detect_components; give exactly one of the two) with data-pagefork-c="<name>" and keep marking re-rendered and newly added ones, with no debugger. Write css against [data-pagefork-c="<name>"]; it applies to all matches. 0 matches is fine (they may appear later). ' +
       'level (default restyle) goes further. reshape inserts the template at position (before, after, prepend, append) relative to each match; the original is never moved. ' +
       'replace renders the template once per match right after the original and hides the original; clicks and Enter/Space on the replacement are forwarded to it, and its text, disabled and aria-* are mirrored. ' +
       'Template: one root element, inert (script, on* attributes and javascript: URLs are stripped), with slots {{text}}, {{attr:name}}, <pagefork-slot name="children"> and <pagefork-slot selector="...">. ' +
@@ -47,7 +47,8 @@ export const TOOLS = [
     shape: {
       tab,
       name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).describe('component name: 1-40 letters, digits, - or _'),
-      selector: z.string().min(1).max(1000).describe('CSS selector for the instances; prefer structure over hashed class names'),
+      selector: z.string().min(1).max(1000).optional().describe('CSS selector for the instances; prefer structure over hashed class names. Give exactly one of selector or fingerprint'),
+      fingerprint: z.string().min(1).max(10000).optional().describe('the fingerprint of a detect_components cluster; use instead of selector'),
       css: z.string().min(1).max(200000).describe('css written against [data-pagefork-c="<name>"]'),
       level: z.enum(['restyle', 'reshape', 'replace']).default('restyle'),
       template: z.string().min(1).max(200000).optional().describe('markup with one root element; required for reshape and replace'),
@@ -58,6 +59,17 @@ export const TOOLS = [
       pattern,
       set,
       note,
+    },
+  },
+  {
+    name: 'detect_components',
+    description:
+      'Group the visible elements of the page into likely components by structural fingerprint (tag, role, child tag shape, key computed styles; never class names or text), with no debugger. ' +
+      'Each cluster has id (stable across re-renders), a suggested name, count, fingerprint, a selector that matches exactly its members (or null), sampleHtml and the first member\'s rect. Largest first. Pass a fingerprint to set_component to mark exactly the members.',
+    shape: {
+      tab,
+      minCount: z.number().int().min(2).default(3).describe('fewest instances for a cluster to be reported'),
+      limit: z.number().int().min(1).max(100).default(30).describe('most clusters returned'),
     },
   },
   {

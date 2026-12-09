@@ -21,3 +21,12 @@ test('describeEdit: reshape and replace edits name their level and the variant i
   assert.equal(describeEdit({ kind: 'component', payload: replace }), 'Component btn: replace, variant compact (#app > li > button)');
   assert.equal(describeEdit({ kind: 'component', payload: { ...base, level: 'replace', template: '<b/>', variants: { a: {} }, variant: 'a' } }), 'Component btn: replace, variant a (#app > li > button)');
 });
+
+test('describeEdit: a fingerprint component says so and shows the start of the fingerprint, at restyle and at replace with a variant', () => {
+  const fingerprint = 'button||span,|inline-block|8px|8px|8px|8px|4px|4px|4px|4px';
+  const base = { name: 'btn', match: { fingerprint }, css: 'x{}' };
+  const a = describeEdit({ kind: 'component', payload: { ...base, level: 'restyle' } });
+  assert.match(a, /^Component btn \(fingerprint button\|\|span,\|inline-block/);
+  const b = describeEdit({ kind: 'component', payload: { ...base, level: 'restyle', variants: { c: { level: 'replace', template: '<b/>' } }, variant: 'c' } });
+  assert.match(b, /^Component btn: replace, variant c \(fingerprint button\|\|span,/);
+});
