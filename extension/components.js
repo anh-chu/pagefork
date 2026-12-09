@@ -235,10 +235,10 @@ export function pageforkComponents(msg) {
     // ancestors (the common ancestor and up to 6 above it, nearest first) with a stable id, a stable class token or a landmark tag. A candidate is dropped
     // for good once an ancestor holds a non-member of it (every scope above holds it too). Existing exact tries come first.
     // ponytail: worst case about +0.5 s at limit 100 on pages of 9k elements; cache scope candidates per ancestor to lift it.
-    const scoped = (members, cls, tag) => {
+    const scoped = (members, classes, tag) => {
       let a = members[0].parentElement;
       while (a && !members.every((m) => a.contains(m))) a = a.parentElement;
-      let cands = [...(cls ? [cls] : []), tag];
+      let cands = [...classes, tag];
       for (let i = 0; a && i <= 6 && cands.length; i++, a = a.parentElement) {
         cands = cands.filter((c) => {
           try {
@@ -281,7 +281,7 @@ export function pageforkComponents(msg) {
         count: members.length,
         weight: read.info.get(f).weight,
         fingerprint: f,
-        selector: tries.find((s) => exact(s, members)) ?? scoped(members, byClass[0], first.localName),
+        selector: tries.find((s) => exact(s, members)) ?? scoped(members, byClass, first.localName),
         sampleHtml: sample.outerHTML.slice(0, 2000),
         rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       };

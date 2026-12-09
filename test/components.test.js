@@ -1344,6 +1344,13 @@ test('R2: scoped selectors: nearest stable scope; negatives; 6-ancestor limit; h
   assert.equal((await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.count === 3)?.selector ?? null, null);
 });
 
+test('R2: scoped selector tries every shared class, not only the top-ranked one', { skip }, async (t) => {
+  const red = '<div class="Shared-root GridAvatar" style="background:rgb(200,0,0);padding:4px">r</div>';
+  const p = await open(t, `<!doctype html><div class="Grid"><div>${red.repeat(3)}<div class="Shared-root">plain</div></div></div><div class="Drawer"><div><div class="Shared-root GridAvatar">d</div></div></div>`);
+  const c = (await p.run({ detect: { minCount: 3 } })).clusters.find((x) => x.count === 3);
+  assert.equal(c?.selector, '.Grid div.GridAvatar');
+});
+
 test('R4 timing: scoped tries stay cheap on 9k elements and 100 span kinds', { skip }, async (t) => {
   const kinds = Array.from({ length: 100 }, (_, k) => `<span style="display:inline-block;width:12px;height:9px;padding:${k % 20}px;background:rgb(${k},${k * 2 % 256},9)">t</span>`);
   const wrap = (s) => `<div class="a1 b2 c3 d4"><div class="a1 b2 c3 d4"><div class="a1 b2 c3 d4">${s}</div></div></div>`;
