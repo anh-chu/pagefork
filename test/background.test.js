@@ -36,33 +36,39 @@ const ev = () => {
 const realSetInterval = globalThis.setInterval;
 globalThis.setInterval = (...a) => realSetInterval(...a).unref();
 
-async function boot() {
+async function boot({ edits, session = {}, noBridge = false, tabUrl } = {}) {
   FakeWS.all = [];
   const badges = [];
   const held = []; // storage reads parked until the test releases them
   const events = { onStartup: ev() };
+  const css = []; // ['insert' | 'remove', tabId, text]
+  const sessionData = structuredClone(session);
   globalThis.WebSocket = FakeWS;
   globalThis.chrome = {
-    runtime: { onStartup: events.onStartup, onInstalled: ev(), onMessage: ev(), openOptionsPage() {} },
+    runtime: { onStartup: events.onStartup, onInstalled: ev(), onMessage: ev(), onConnect: ev(), openOptionsPage() {} },
     permissions: { contains: async () => true, onAdded: ev() },
     storage: {
       local: {
         // only the connection config read is held; edit-store reads answer at once
-        get: (keys) => (keys.includes('bridgeUrl') ? new Promise((r) => held.push(() => r({ bridgeUrl: 'ws://bridge/ext', token: 't' }))) : Promise.resolve({})),
+        get: (keys) => (keys.includes('bridgeUrl') ? (noBridge ? Promise.resolve({}) : new Promise((r) => held.push(() => r({ bridgeUrl: 'ws://bridge/ext', token: 't' })))) : Promise.resolve(edits ? { edits, seq: edits.length } : {})),
         set: async () => {},
       },
-      session: { get: async () => ({}), set: async () => {} },
+      session: { get: async (k) => Object.fromEntries([].concat(k).filter((x) => x in sessionData).map((x) => [x, structuredClone(sessionData[x])])), set: async (o) => void Object.assign(sessionData, structuredClone(o)) },
       onChanged: ev(),
     },
     action: { setBadgeText: ({ text }) => badges.push(text), setBadgeBackgroundColor() {} },
     alarms: { create() {}, onAlarm: ev() },
-    tabs: { query: async () => [{ id: 1, url: 'https://a.com/', title: 'A' }], get: async (id) => ({ id }), reload() {}, onRemoved: ev(), onUpdated: ev() },
+    tabs: { query: async () => [{ id: 1, url: 'https://a.com/', title: 'A' }], get: async (id) => ({ id, ...(tabUrl && { url: tabUrl }) }), reload() {}, onRemoved: ev(), onUpdated: ev() },
     webNavigation: { onCommitted: ev(), onDOMContentLoaded: ev(), onCompleted: ev() },
     debugger: { onDetach: ev(), attach: async () => {}, detach: async () => {}, sendCommand: async () => ({}), onEvent: ev() },
-    scripting: { insertCSS: async () => {}, removeCSS: async () => {} },
+    scripting: {
+      insertCSS: async ({ target, css: text }) => void css.push(['insert', target.tabId, text]),
+      removeCSS: async ({ target, css: text }) => void css.push(['remove', target.tabId, text]),
+      executeScript: async ({ args }) => [{ result: args?.[0]?.detect ? { clusters: [] } : args?.[0]?.inventory ? { counts: {}, clusters: {} } : { count: 0 } }],
+    },
   };
   await import(`../extension/background.js?${Math.random()}`);
-  return { badges, held, events };
+  return { badges, held, events, css, sessionData };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -125,4 +131,68 @@ test('popup asks for page state: sets for the URL, unsaved count and connection'
   });
   assert.deepEqual(answer, { ok: true, result: { url: 'https://a.com/', sets: [], live: 0, access: true, connected: true } });
   assert.equal(chrome.runtime.onMessage.fire({ type: 'nope' }, {}, () => {})[0], false);
+});
+
+// ---- side panel
+const URL_A = 'https://a.com/';
+const BTN_CSS = '[data-pagefork-c="btn"]{color:red}';
+const comp = (id) => ({ id, seq: 1, pattern: 'https://a.com/*', kind: 'component', set: 'default', payload: { name: 'btn', match: { selector: 'button' }, level: 'restyle', css: BTN_CSS, variants: { v2: { css: 'v2{}' } } } });
+const OUTLINE = '[data-pagefork-c="btn"]:not([data-pagefork-hidden]),[data-pagefork-r="btn"]{outline:2px solid #ff2d75!important;outline-offset:2px!important}';
+const port = () => ({ onMessage: ev(), onDisconnect: ev(), name: 'panel', postMessage() {} });
+const say = async (p, msg) => (p.onMessage.fire(msg), tick());
+
+test('panel port: Before and the outline are undone when the port closes, and the saved state is cleared', async () => {
+  const { css, sessionData } = await boot({ edits: [comp('e1')], noBridge: true, tabUrl: URL_A });
+  await tick();
+  const p = port();
+  chrome.runtime.onConnect.fire(p);
+  await say(p, { tab: { tabId: 1, url: URL_A } });
+  await say(p, { hold: ['e1'] });
+  assert.deepEqual(css.at(-1), ['remove', 1, BTN_CSS]);
+  await say(p, { outline: { name: 'btn' } });
+  assert.deepEqual(css.at(-1), ['insert', 1, OUTLINE]);
+  assert.deepEqual(sessionData.panelState, { 1: { url: URL_A, held: ['e1'], outline: { name: 'btn' } } });
+  css.length = 0;
+  p.onDisconnect.fire();
+  await tick();
+  assert.deepEqual(css[0], ['remove', 1, OUTLINE]);
+  assert.ok(css.some((c) => c[0] === 'insert' && c[2] === BTN_CSS), 'e1 restored');
+  assert.deepEqual(sessionData.panelState, {});
+});
+
+test('panel recovery: a worker that starts with a saved panel state removes the outline, restores e1 and clears the state', async () => {
+  const { css, sessionData } = await boot({ edits: [comp('e1')], noBridge: true, tabUrl: URL_A, session: { panelState: { 1: { url: URL_A, held: ['e1'], outline: { name: 'btn' } } } } });
+  await tick();
+  assert.ok(css.some((c) => c[0] === 'remove' && c[2] === OUTLINE));
+  assert.ok(css.some((c) => c[0] === 'insert' && c[2] === BTN_CSS));
+  assert.deepEqual(sessionData.panelState, {});
+});
+
+test('panel with the bridge off: inventory, detect, useVariant and use all answer ok', async () => {
+  await boot({ edits: [comp('e1')], noBridge: true, tabUrl: URL_A });
+  await tick();
+  const ask = (msg) => new Promise((reply) => chrome.runtime.onMessage.fire({ tabId: 1, url: URL_A, ...msg }, {}, reply));
+  for (const msg of [{ type: 'inventory', fingerprints: [] }, { type: 'detect' }, { type: 'useVariant', set: 'default', name: 'btn', variant: 'v2' }, { type: 'use', set: 'default', on: true }]) {
+    const r = await ask(msg);
+    assert.equal(r.ok, true, `${msg.type}: ${r.error}`);
+  }
+});
+
+test('panel blocker 2/3: an outline by rule ids inserts the marker css and is removed on close; the saved state keeps the address the hold began at', async () => {
+  const { css, sessionData } = await boot({ edits: [comp('e1')], noBridge: true, tabUrl: URL_A });
+  await tick();
+  const p = port();
+  chrome.runtime.onConnect.fire(p);
+  await say(p, { tab: { tabId: 1, url: URL_A } });
+  await say(p, { hold: ['e1'] });
+  await say(p, { url: 'https://a.com/b' }); // history.pushState
+  await say(p, { outline: { ids: ['e1'] } });
+  const IDS_CSS = '[data-pagefork-o]{outline:2px solid #ff2d75!important;outline-offset:2px!important}';
+  assert.deepEqual(css.at(-1), ['insert', 1, IDS_CSS]);
+  assert.deepEqual(sessionData.panelState, { 1: { url: URL_A, held: ['e1'], outline: { ids: ['e1'] } } });
+  css.length = 0;
+  p.onDisconnect.fire();
+  await tick();
+  assert.deepEqual(css[0], ['remove', 1, IDS_CSS]);
+  assert.ok(css.some((c) => c[0] === 'insert' && c[2] === BTN_CSS), 'e1 restored although the panel last knew another address');
 });

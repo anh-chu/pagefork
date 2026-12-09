@@ -32,10 +32,17 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
   // write alone is serialised), or a tab can keep both variants' sheets.
   let variantTurn = Promise.resolve();
 
+  // The side panel's Before view: edit ids held out of one tab (css and runtime rules), this tab only. Every path that
+  // inserts a component sheet or syncs the runtime goes through put / syncComponents, so none of them undoes the hold.
+  const held = new Map(); // tabId -> Set<editId>
+  const heldAt = new Map(); // tabId -> the address the hold began at: the page's sheets and rules are those of its load, not of a later history.pushState
+  const isHeld = (tabId, e) => Boolean(held.get(tabId)?.has(e.id));
+  const put = (tabId, e) => (isHeld(tabId, e) ? Promise.resolve() : css.insert(tabId, cssOf(e)));
+
   // Hand the tab's component rules to the in-page runtime (replaces what it had). Skipped on pages without site access.
   const syncComponents = async (tabId, url, { skipEmpty = false } = {}) => {
     if (!(await access.has(url ?? ''))) return;
-    const rules = (await store.matching(url, ['component'])).map(ruleOf);
+    const rules = (await store.matching(url, ['component'])).filter((e) => !isHeld(tabId, e)).map(ruleOf);
     if (skipEmpty && !rules.length) return;
     await runtime.run(tabId, { sync: rules }).catch((err) => warn('components', err.message));
   };
@@ -53,6 +60,8 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return {};
     }
     const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
+    // The caller already applied it to this document: replay must not insert it again, and a restore must treat it as on the page.
+    if (a.url && urlMatches(e.pattern, a.url)) navs.get(a.tabId)?.done.add(e.id);
     // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
     // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
     const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));
@@ -79,7 +88,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       const fresh = added.filter(isComponent);
       const redo = fresh.length > 1 ? fresh : fresh.filter((e) => e.id !== except);
       for (const e of redo.filter((x) => x.id === except)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
-      for (const e of redo) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      for (const e of redo) await put(tabId, e).catch((err) => warn('insertCSS', err.message));
       await stampPage(tabId, url);
       if (after.some(isComponent) || changed.some(isComponent)) await syncComponents(tabId, url);
       return { reloaded: false };
@@ -88,7 +97,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       await tabs.reload(tabId);
       return { reloaded: true };
     }
-    for (const e of added.filter(hasCss)) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+    for (const e of added.filter(hasCss)) await put(tabId, e).catch((err) => warn('insertCSS', err.message));
     await stampPage(tabId, url);
     if (changed.some(isComponent)) await syncComponents(tabId, url);
     await marks.refresh(tabId, url);
@@ -112,7 +121,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       const added = edits.filter((e) => !was.some((x) => x.id === e.id));
       if (!gone.length && !added.length) continue;
       for (const e of gone) await css.remove(id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
-      for (const e of added) await css.insert(id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      for (const e of added) await put(id, e).catch((err) => warn('insertCSS', err.message));
       await stampPage(id, url);
       await syncComponents(id, url);
     }
@@ -132,7 +141,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       const old = (e) => before.find((b) => b.id === e.id) ?? e;
       const redo = sheets.slice(from);
       for (const e of redo) await css.remove(t.id, cssOf(old(e))).catch((err) => warn('removeCSS', err.message));
-      for (const e of redo) await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      for (const e of redo) await put(t.id, e).catch((err) => warn('insertCSS', err.message));
       await syncComponents(t.id, t.url);
       tabsDone.add(t.id);
     }
@@ -262,7 +271,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
             if (!(await access.has(t.url ?? ''))) continue;
             touched.set(t.id, t.url);
             if (needsDebugger(e)) stale.add(t.id);
-            else await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+            else await put(t.id, e).catch((err) => warn('insertCSS', err.message));
             if (isComponent(e)) withComponents.add(t.id);
           }
         }
@@ -287,6 +296,49 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
     },
   };
 
+  // The side panel's operations. Not in `commands`: the bridge can dispatch those, and these belong to the panel.
+  const panel = {
+    // Before: take these component edits out of this tab only (css and runtime rules). The store, other tabs and the
+    // sets' on/off stay as they are. A new hold first restores the previous one.
+    async hold(tabId, url, ids) {
+      if (!(await access.has(url ?? ''))) return;
+      if (held.has(tabId)) await panel.restore(tabId, url);
+      const set = new Set(ids);
+      held.set(tabId, set);
+      heldAt.set(tabId, url);
+      for (const e of await store.matching(url, ['component'])) if (set.has(e.id)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+      await syncComponents(tabId, url);
+    },
+    // After: the held sheets go back in creation order from the first held one on, so the cascade equals a reload's replay.
+    // `again` names the ids to put back when the hold itself is gone (the worker restarted and the panel's saved state says what was held).
+    async restore(tabId, now, again) {
+      const ids = held.get(tabId) ?? (again && new Set(again));
+      if (!ids) return;
+      const url = heldAt.get(tabId) ?? now;
+      held.delete(tabId);
+      heldAt.delete(tabId);
+      // Before the DOM-ready replay reaches an edit its sheet is not on the page yet, and the replay will insert it.
+      const nav = navs.get(tabId);
+      const onPage = (e) => !nav || nav.replayed || nav.done.has(e.id);
+      const sheets = (await store.matching(url, KINDS)).filter(hasCss);
+      const from = sheets.findIndex((e) => ids.has(e.id));
+      if (from >= 0) {
+        const redo = sheets.slice(from).filter(onPage);
+        for (const e of redo) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+        for (const e of redo) await css.insert(tabId, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      }
+      await syncComponents(tabId, url);
+    },
+    // What the panel lists: this page's sets with their component edits, and the runtime's live counts.
+    async inventory(tabId, url, fingerprints) {
+      if (!(await access.has(url ?? ''))) return { access: false };
+      const sets = (await store.page(url)).map((s) => ({ ...s, edits: s.edits.filter(isComponent) })).filter((s) => s.edits.length);
+      const runtimeReply = await runtime.run(tabId, { inventory: { fingerprints } }).catch((err) => (warn('inventory', err.message), undefined));
+      return { access: true, sets, runtime: runtimeReply ?? { counts: {}, clusters: {} } };
+    },
+    outline: (tabId, target) => runtime.run(tabId, { outline: target, scroll: true }).catch((err) => warn('outline', err.message)),
+  };
+
   const applyEdit = (send, e) =>
     e.kind === 'js' ? runJs(send, e.payload.code) : setHtml(send, e.payload.selector, e.payload.html, e.payload.mode);
 
@@ -296,12 +348,15 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
 
   return {
     commands,
+    panel,
     // For the popup: the sets on this page, and how many unsaved edits it has.
     pageState: async (tabId, url) => ({ url, sets: await store.page(url), live: await marks.live(tabId), access: await access.has(url) }),
     // webNavigation.onCommitted: only the leading run of CSS edits goes in now (as early as the API allows;
     // R4 gives way on first paint). Everything after the first html/js edit waits so replay keeps creation order.
     // onDomReady waits on nav.early, so the two phases never overlap.
     async onCommitted(tabId, url, documentId) {
+      held.delete(tabId); // a new document replays everything: the hold ends with navigation
+      heldAt.delete(tabId);
       const nav = { url, documentId, done: new Set() };
       navs.set(tabId, nav);
       if (!(await access.has(url))) {
@@ -313,7 +368,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
         for (const e of await store.matching(url, KINDS)) {
           if (!hasCss(e) || !live(tabId, nav)) break;
           nav.done.add(e.id);
-          await css.insert(tabId, cssOf(e)).catch((err) => warn(`edit ${e.id}`, err.message));
+          await put(tabId, e).catch((err) => warn(`edit ${e.id}`, err.message));
         }
         if (live(tabId, nav)) await syncComponents(tabId, url, { skipEmpty: true }); // no debugger: the marks come from a content script
       })();
@@ -328,6 +383,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       if (nav.blocked) return;
       nav.ready = replayRest(tabId, url, nav);
       await nav.ready;
+      nav.replayed = true;
     },
     // webNavigation.onCompleted, and once more a moment later: html edits again, because a framework that
     // hydrates server HTML (React on GitHub) replaces what the DOMContentLoaded pass set.
@@ -371,7 +427,8 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
     for (const e of edits) {
       if (!live(tabId, nav)) return;
       if (needsDebugger(e) && !send) continue;
-      const run = hasCss(e) ? css.insert(tabId, cssOf(e)) : applyEdit(send, e);
+      nav.done.add(e.id); // from here a restore may put this edit's css back itself
+      const run = hasCss(e) ? put(tabId, e) : applyEdit(send, e);
       await run.catch((err) => warn(`edit ${e.id}`, err.message));
     }
   }

@@ -2,3 +2,4 @@ node_modules/
 *.log
 .e2e-profile/
 dist/
+test/artifacts/

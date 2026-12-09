@@ -1044,3 +1044,116 @@ test('R3 re-review 3: a new rule with the same fingerprint does not inherit the 
   await p.frames(2);
   assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-c="new"]').length), 3);
 });
+
+// ---- slice 4: side panel reads (inventory, outline)
+const PANEL = '<!doctype html><style>.far{height:3000px}</style><ul id="g"><li><button>a</button></li><li><button>b</button></li><li><button>c</button></li></ul><div id="cards"><p class="card">1</p><p class="card">2</p><p class="card">3</p><p class="card">4</p></div>';
+const cardRule = (f, over = {}) => ({ id: 'e2', name: 'card', fingerprint: f, level: 'replace', template: '<section class="rep">{{text}}</section>', ...over });
+const cardFp = async (p) => (await p.run({ detect: { minCount: 4 } })).clusters.find((c) => c.fingerprint.startsWith('p|')).fingerprint;
+
+test('panel R2: inventory counts per rule id, even for two rules with one name, and reads clusters', { skip }, async (t) => {
+  const p = await iso(t, PANEL);
+  const f = await cardFp(p);
+  await p.run({ sync: [{ id: 'e1', name: 'card', selector: '#g > li > button' }, cardRule(f)] });
+  await p.frames(2);
+  const r = await p.run({ inventory: { fingerprints: [f] } });
+  assert.deepEqual(r.counts, { e1: 3, e2: 4 });
+  assert.deepEqual(r.clusters[f], { members: 0, marked: 0 }); // all four are replaced: the hidden originals are not members
+});
+
+test('panel R2: with no rules inventory returns no counts and creates no runtime state', { skip }, async (t) => {
+  const p = await iso(t, PANEL);
+  const f = await cardFp(p);
+  const r = await p.run({ inventory: { fingerprints: [f] } });
+  assert.deepEqual([r.counts, r.clusters[f]], [{}, { members: 4, marked: 0 }]);
+  assert.equal(await p.has(), false);
+});
+
+test('panel R2: a fingerprint restyle has marked equal to members; inventory runs no pass, now or on idle frames', { skip }, async (t) => {
+  const p = await iso(t, PANEL);
+  const f = await cardFp(p);
+  await p.run({ sync: [cardRule(f, { level: 'restyle' })] });
+  await p.frames(2);
+  const before = await p.passes();
+  const r = await p.run({ inventory: { fingerprints: [f] } });
+  assert.deepEqual(r.clusters[f], { members: 4, marked: 4 });
+  await p.frames(3);
+  assert.equal(await p.passes(), before);
+});
+
+test('panel R3: a cluster outline marks exactly the members, runs no pass, and null or another cluster replaces it', { skip }, async (t) => {
+  const p = await iso(t, PANEL);
+  const f = await cardFp(p);
+  await p.run({ sync: [{ id: 'e1', name: 'btn', selector: '#g > li > button' }] });
+  await p.frames(2);
+  const passes = await p.passes();
+  assert.equal((await p.run({ outline: { fingerprint: f } })).count, 4);
+  await p.frames(3);
+  const outlined = () => p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => e.className + e.localName));
+  assert.deepEqual(await outlined(), ['cardp', 'cardp', 'cardp', 'cardp']);
+  const btn = (await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.fingerprint.startsWith('button|')).fingerprint;
+  await p.run({ outline: { fingerprint: btn } });
+  assert.deepEqual(await outlined(), ['button', 'button', 'button']);
+  await p.run({ outline: null });
+  assert.deepEqual(await outlined(), []);
+  await p.frames(3);
+  assert.equal(await p.passes(), passes, 'no pass was scheduled by our own attribute writes');
+});
+
+test('panel R3: outline css leaves detect output unchanged', { skip }, async (t) => {
+  const p = await iso(t, PANEL);
+  const key = (r) => JSON.stringify(r.clusters.map(({ fingerprint, count, id, name }) => [fingerprint, count, id, name]));
+  const before = key(await p.run({ detect: { minCount: 3 } }));
+  await p.page.addStyleTag({ content: '[data-pagefork-o]{outline:2px solid #ff2d75!important;outline-offset:2px!important}' });
+  const f = await cardFp(p);
+  await p.run({ outline: { fingerprint: f } });
+  assert.equal(key(await p.run({ detect: { minCount: 3 } })), before);
+});
+
+test('panel R3: scroll brings the first instance into view; a named replace component scrolls to the visible replacement', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><div style="height:4000px"></div><div id="g"><button>a</button><button>b</button></div>`);
+  const visible = (sel) => p.page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }, sel);
+  await p.run({ sync: [{ id: 'r', name: 'rep', selector: '#g > button', level: 'replace', template: '<a class="rep">{{text}}</a>' }] });
+  await p.frames(2);
+  assert.equal(await visible('.rep'), false);
+  const r = await p.run({ outline: { name: 'rep' }, scroll: true });
+  assert.equal(r.count, 2);
+  await p.frames(2);
+  assert.equal(await visible('.rep'), true, 'the replacement, not the hidden original');
+});
+
+test('panel R3: on a 1000-item page a cluster outline scrolls its first member into the viewport', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><style>li{height:30px;display:block}</style><div style="height:2000px"></div><ul>${'<li>x</li>'.repeat(1000)}</ul>`);
+  const f = (await p.run({ detect: { minCount: 3 } })).clusters.find((c) => c.fingerprint.startsWith('li|')).fingerprint;
+  assert.equal((await p.run({ outline: { fingerprint: f }, scroll: true })).count, 1000);
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => { const r = document.querySelector('[data-pagefork-o]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true);
+});
+
+test('panel R3 blocker 2: an outline by rule ids marks only those rules\' instances (restyle original, replacement), not another rule of the same name, and scrolls to the first of them', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><div id="top"><button class="a">1</button></div><div style="height:4000px"></div><div id="low"><button class="b">2</button></div>`);
+  await p.run({ sync: [{ id: 'e1', name: 'Button', selector: '#top > button' }, { id: 'e2', name: 'Button', selector: '#low > button', level: 'replace', template: '<a class="rep">{{text}}</a>' }] });
+  await p.frames(2);
+  const outlined = () => p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => e.className));
+  assert.equal((await p.run({ outline: { ids: ['e2'] }, scroll: true })).count, 1);
+  await p.frames(2);
+  assert.deepEqual(await outlined(), ['rep'], 'the second rule\'s replacement only');
+  assert.equal(await p.page.evaluate(() => { const r = document.querySelector('.rep').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true, 'scrolled to the selected rule\'s instance');
+  assert.equal((await p.run({ outline: { ids: ['e1'] } })).count, 1);
+  assert.deepEqual(await outlined(), ['a']);
+  await p.run({ outline: null });
+  assert.deepEqual(await outlined(), []);
+});
+
+test('panel re-review 2: an outline by rule ids stays on the replacement a variant switch renders', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><div id="low"><button class="b">2</button></div>`);
+  const rule = (template) => ({ id: 'e2', name: 'Button', selector: '#low > button', level: 'replace', template });
+  await p.run({ sync: [rule('<a class="rep">{{text}}</a>')] });
+  await p.run({ outline: { ids: ['e2'] } });
+  await p.run({ sync: [rule('<span class="rep2">{{text}}</span>')] });
+  await p.frames(2);
+  assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => e.className)), ['rep2']);
+  await p.run({ outline: null });
+  await p.run({ sync: [rule('<a class="rep">{{text}}</a>')] });
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-o]').length), 0, 'a cleared outline does not come back');
+});

@@ -6,6 +6,8 @@
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
 // { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] };
+// { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
+// { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { sync: [rule] } replaces the saved rules (unsaved live ones stay); { live: rule } adds an unsaved rule.
 // rule = { id, name, selector | fingerprint, level?, template?, position? }. sync and live return { count, skipped }.
 // A fingerprint is built from the tag, the ARIA role, the child tag shape to depth 2 and a few computed styles; never
@@ -17,6 +19,7 @@ export function pageforkComponents(msg) {
   const KEY = 'data-pagefork-k'; // render key: what the node was rendered from
   const RID = 'data-pagefork-rid'; // id of the rule a replacement or insert was rendered for
   const HID = 'data-pagefork-hidden'; // on hidden originals; value: the inline display it had before
+  const OUT = 'data-pagefork-o'; // on the members of a detected cluster the side panel outlines (css keyed on it is the panel's)
   const RT = 'data-pagefork-rt'; // on <html>: generation of the newest runtime world
   const OURS = `[${REP}],[${INS}],[${KEY}]`; // KEY outlives a page stripping the root marker, so a stripped node is still ours
   const FORM = 'input,select,textarea,[contenteditable]';
@@ -128,7 +131,7 @@ export function pageforkComponents(msg) {
   const settleChurn = () => {
     const S = globalThis.__pageforkComponents;
     const recs = S?.observer?.takeRecords() ?? [];
-    const page = recs.some((r) => !(r.type === 'attributes' && (r.attributeName === MARK || (r.attributeName === 'style' && r.target.hasAttribute(HID)))));
+    const page = recs.some((r) => !(r.type === 'attributes' && (r.attributeName === MARK || r.attributeName === OUT || (r.attributeName === 'style' && r.target.hasAttribute(HID)))));
     if (page) S.schedule?.();
   };
 
@@ -210,7 +213,56 @@ export function pageforkComponents(msg) {
     return { count: found.length, forms };
   }
 
-  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null });
+  // Side panel reads. Both go before the world state below, so neither creates it, a pass or an observer.
+  if (msg.inventory !== undefined) {
+    const out = {};
+    const tags = new Map();
+    for (const f of msg.inventory.fingerprints ?? []) tags.set(tagOf(f), [...(tags.get(tagOf(f)) ?? []), f]);
+    for (const [tag, fs] of tags) {
+      const cands = withTag(tag).filter((e) => !e.hasAttribute(HID));
+      const had = new Map(cands.map((e) => [e, e.hasAttribute(MARK)]));
+      const read = readFingerprints(cands);
+      for (const f of fs) {
+        const members = [...read].filter(([e, v]) => v === f && shownNow(e)).map(([e]) => e);
+        out[f] = { members: members.length, marked: members.filter((e) => had.get(e)).length };
+      }
+    }
+    settleChurn();
+    return { counts: globalThis.__pageforkComponents?.counts ?? {}, clusters: out };
+  }
+
+  // The instances of exactly these rules (a name can be shared by rules of other sets): their replacements, and the
+  // originals of restyle/reshape rules that are not hidden.
+  const ruleInstances = (ids, owner) => [...document.querySelectorAll(`[${REP}][${RID}],[${MARK}]:not([${HID}])`)].filter((e) => (e.hasAttribute(REP) ? ids.has(e.getAttribute(RID)) : ids.has(String(owner?.get(e)))));
+  if (msg.outline !== undefined) {
+    const o = msg.outline;
+    const G = globalThis.__pageforkComponents;
+    if (G) G.outlineIds = Array.isArray(o?.ids) ? new Set(o.ids.map(String)) : null; // kept on nodes later passes render
+    for (const e of document.querySelectorAll(`[${OUT}]`)) e.removeAttribute(OUT);
+    let count = 0;
+    let first = null;
+    if (o?.fingerprint !== undefined) {
+      const found = byFingerprint(o.fingerprint);
+      for (const e of found) e.setAttribute(OUT, '');
+      count = found.length;
+      first = found[0] ?? null;
+    } else if (Array.isArray(o?.ids)) {
+      const found = ruleInstances(new Set(o.ids.map(String)), globalThis.__pageforkComponents?.owner);
+      for (const e of found) e.setAttribute(OUT, '');
+      count = found.length;
+      first = found.find(shownNow) ?? found[0] ?? null;
+    } else if (o && /^[A-Za-z0-9_-]{1,40}$/.test(o.name ?? '')) {
+      // The replacement, or the original of a restyle/reshape; a hidden original is not what the page shows.
+      const found = [...document.querySelectorAll(`[${REP}="${o.name}"],[${MARK}="${o.name}"]:not([${HID}])`)];
+      count = found.length;
+      first = found.find(shownNow) ?? found[0] ?? null;
+    }
+    settleChurn();
+    if (msg.scroll && first) first.scrollIntoView({ block: 'center' });
+    return { count };
+  }
+
+  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null, counts: {}, owner: new WeakMap() });
   S.gen = performance.timeOrigin + performance.now();
   const stamp = () => document.documentElement?.setAttribute(RT, String(S.gen));
 
@@ -404,6 +456,9 @@ export function pageforkComponents(msg) {
         want.set(el, { ...r, level, t });
       }
     }
+    S.counts = {};
+    for (const r of want.values()) S.counts[r.id] = (S.counts[r.id] ?? 0) + 1;
+    for (const [el, r] of want) (S.owner ??= new WeakMap()).set(el, r.id); // which rule an original belongs to, for the panel's outline
     for (const el of document.querySelectorAll(`[${MARK}]`)) if (!want.has(el)) el.removeAttribute(MARK);
     const kept = new Set();
     const hidden = new Set();
@@ -442,6 +497,12 @@ export function pageforkComponents(msg) {
       removed = true;
     }
     for (const el of document.querySelectorAll(`[${HID}]`)) if (!hidden.has(el)) unhideEl(el);
+    let outOn = null;
+    if (S.outlineIds) {
+      const on = (outOn = new Set(ruleInstances(S.outlineIds, S.owner)));
+      for (const e of document.querySelectorAll(`[${OUT}]`)) if (!on.has(e)) e.removeAttribute(OUT);
+      for (const e of on) if (!e.hasAttribute(OUT)) e.setAttribute(OUT, '');
+    }
     // An original the page detached is out of the document sweep above but stays ours to unhide when it comes back.
     for (const el of S.hid) {
       if (hidden.has(el)) continue;
@@ -456,6 +517,7 @@ export function pageforkComponents(msg) {
       if ((t.nodeType === 3 ? t.parentNode : t)?.closest?.(OURS)) return true;
       if (r.type === 'childList') return [...r.addedNodes, ...r.removedNodes].every((n) => n.nodeType === 1 && (n.hasAttribute(REP) || n.hasAttribute(INS)));
       if (r.type !== 'attributes') return false;
+      if (r.attributeName === OUT) return Boolean(outOn) && t.hasAttribute(OUT) === outOn.has(t);
       if (r.attributeName === MARK) return t.getAttribute(MARK) === (want.get(t)?.name ?? null);
       if (r.attributeName === HID) return t.hasAttribute(HID) === hidden.has(t);
       if (r.attributeName === 'style') return hidden.has(t) && isHidden(t);

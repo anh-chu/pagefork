@@ -1,6 +1,6 @@
 # Pagefork privacy policy
 
-Last updated: 2 December 2026
+Last updated: 9 December 2026
 
 Pagefork is a free, open-source Chrome extension. It has no server, no account and no analytics.
 
@@ -8,7 +8,7 @@ Pagefork is a free, open-source Chrome extension. It has no server, no account a
 
 **Where it goes.** Only to the bridge address you enter in Pagefork's settings, which by default is your own computer (`ws://localhost:8787`). The developer of Pagefork receives nothing. Pagefork makes no other network requests.
 
-**What it stores.** Your saved edits, change sets, their overviews, and the bridge address and token, in your browser's extension storage on your device. A per-tab count for the toolbar badge is kept until you close the browser. Delete any set from the popup or settings page; removing the extension deletes everything.
+**What it stores.** Your saved edits, change sets, their overviews, and the bridge address and token, in your browser's extension storage on your device. A per-tab count for the toolbar badge, and the component detection results for open tabs, are kept until you close the browser. The side panel works locally and sends nothing. Delete any set from the popup or settings page; removing the extension deletes everything.
 
 **Sharing.** Pagefork does not sell, rent or share data with anyone. Exported set files are created only when you click Export, and go only where you send them.
 

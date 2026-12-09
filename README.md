@@ -76,6 +76,7 @@ Pagefork sends page content (HTML, screenshots, script results) only to the brid
 | `storage` | Keep your sets and the bridge address on your device |
 | `tabs`, `webNavigation` | Let your agent pick a tab; reapply saved edits as pages load |
 | `alarms` | Keep the connection to your bridge alive |
+| `sidePanel` | Show this page's components in Chrome's side panel |
 | Site access (optional) | Asked for at first use, for all sites or one site at a time |
 
 ## For agents: change sets
