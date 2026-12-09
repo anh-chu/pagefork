@@ -115,7 +115,7 @@ test('run_js on a discarded tab reloads it and evaluates once it has loaded', as
   chrome.tabs.onUpdated.fire(1, { status: 'loading' });
   chrome.tabs.onUpdated.fire(1, { status: 'complete' });
   await tick();
-  assert.deepEqual(calls, [['reload', 1], ['Runtime.evaluate']]);
+  assert.deepEqual(calls, [['reload', 1], ['Runtime.evaluate'], ['Runtime.evaluate']], 'the first attach probes once, then the code runs');
   assert.deepEqual(sock.sent.find((m) => m.id === 7), { id: 7, ok: true, result: { value: 2 } });
   assert.equal(chrome.tabs.onUpdated.l.length, 0, 'listener removed');
 });

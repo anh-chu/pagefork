@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MUI-like grid fixture (synthetic)</title>
+<style id="s"></style>
+<div id="app"></div>
+<script>
+  // A data grid in the style of a MUI app: weightless layout wrappers, Font Awesome style svg icons with <path>,
+  // chips, status pills in two colours and row action icon buttons. css-<hash> classes are regenerated on every render.
+  // data-t is test-only: it tags the nodes a detection is expected to report.
+  const hash = () => `css-${Math.random().toString(36).slice(2, 8)}`;
+  window.render = () => {
+    const [box, cell, chip, pillA, pillB, ib, hd] = Array.from({ length: 7 }, hash);
+    document.getElementById('s').textContent = `
+      .${box}{display:flex}
+      .${cell}{display:block;padding:4px 8px;border-top:1px solid rgb(224,224,224)}
+      .${chip}{display:inline-flex;padding:2px 8px;border:1px solid rgb(200,200,200);border-radius:4px;background:rgb(255,255,255);font:13px sans-serif}
+      .${pillA}{display:inline-block;padding:2px 8px;border-radius:12px;background:rgb(255,236,204);font:12px sans-serif}
+      .${pillB}{display:inline-block;padding:2px 8px;border-radius:12px;background:rgb(255,214,214);font:12px sans-serif}
+      .${ib}{display:inline-flex;padding:4px;border:0;border-radius:50%;background:transparent;cursor:pointer}
+      .${hd}{display:block;padding:4px 8px;background:rgb(240,240,240);font-weight:700}
+      svg{width:12px;height:12px}`;
+    const icon = '<svg role="img" viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg>';
+    const text = (k) => `<div class="MuiBox-root ${box}" data-t="${k}">${k} text</div>`;
+    const row = (i) => `<div role="row" class="MuiBox-root ${box}">
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}">${text('id')}</div>
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}">${text('name')}</div>
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}"><button class="MuiButtonBase-root MuiChip-root MuiChip-filled MuiChip-sizeSmall MuiChip-clickable ${chip}" data-t="chip">${icon}<span class="MuiChip-label">Run ${i}</span></button></div>
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}">${i < 6 ? `<span class="StatusPill-root ${pillA}" data-t="pill-flaky">Flaky</span>` : `<span class="StatusPill-root ${pillB}" data-t="pill-fail">Always Fail</span>`}</div>
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}">${text('dur')}</div>
+      <div role="gridcell" class="MuiDataGrid-cell ${cell}"><button class="MuiButtonBase-root MuiIconButton-root ${ib}" data-t="action">${icon}</button><button class="MuiButtonBase-root MuiIconButton-root ${ib}" data-t="action">${icon}</button></div>
+    </div>`;
+    document.getElementById('app').innerHTML = `<div class="MuiBox-root ${box}"><div class="MuiBox-root ${box}">
+      <div role="row" class="MuiBox-root ${box}">${['Id', 'Name', 'Run', 'Status', 'Time', 'Actions'].map((h) => `<div role="columnheader" class="${hd}">${h}</div>`).join('')}</div>
+      ${Array.from({ length: 10 }, (_, i) => row(i)).join('')}</div></div>`;
+  };
+  window.render();
+</script>

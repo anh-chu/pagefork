@@ -97,12 +97,15 @@ export function pageforkComponents(msg) {
   // would otherwise still be running towards the styled value, so they are switched off for the read too.
   // ponytail: the page's own MutationObservers see this churn; it costs one read per pass over the unmatched
   // same-tag elements (1.6-1.8 s with 10,000 of them). Upgrade path: cache per element, re-read only mutated subtrees.
-  const readFingerprints = (els) => {
+  const readFingerprints = (els, weigh) => {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync('*,*::before,*::after{transition:none!important;animation:none!important}');
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     const marks = [...document.querySelectorAll(`[${MARK}]`)].map((e) => [e, e.getAttribute(MARK)]);
     for (const [e] of marks) e.removeAttribute(MARK);
+    // detect also reads each cluster's visual weight: the panel's outline css must not add to it either
+    const outs = weigh ? [...document.querySelectorAll(`[${OUT}]`)] : [];
+    for (const e of outs) e.removeAttribute(OUT);
     const hid = [...document.querySelectorAll(`[${HID}]`)].map((e) => [e, e.style.getPropertyValue('display'), e.style.getPropertyPriority('display')]);
     for (const [e] of hid) {
       const prior = e.getAttribute(HID);
@@ -111,9 +114,15 @@ export function pageforkComponents(msg) {
       else e.style.setProperty('display', m ? m[1] : prior, m ? 'important' : '');
     }
     const out = new Map();
+    out.info = new Map();
     try {
-      for (const el of els) out.set(el, fpRaw(el));
+      for (const el of els) {
+        const f = fpRaw(el);
+        out.set(el, f);
+        if (weigh && f !== null && !out.info.has(f)) out.info.set(f, weigh(el));
+      }
     } finally {
+      for (const e of outs) e.setAttribute(OUT, '');
       for (const [e, v, p] of hid) (v ? e.style.setProperty('display', v, p) : e.style.removeProperty('display'));
       for (const [e, v] of marks) e.setAttribute(MARK, v);
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((x) => x !== sheet);
@@ -141,8 +150,24 @@ export function pageforkComponents(msg) {
   if (msg.detect !== undefined) {
     const { minCount = 3, limit = 30 } = msg.detect;
     if (!document.body) return { clusters: [] };
-    const els = [...document.body.querySelectorAll('*')].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`));
-    const read = readFingerprints(els);
+    // Elements inside an <svg> are never members (the <svg> itself may be).
+    const els = [...document.body.querySelectorAll('*')].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`) && !e.parentElement?.closest('svg'));
+    // Visual weight: one point each for a background, a border, a radius, a shadow, an outline and own text.
+    const weigh = (el) => {
+      const cs = getComputedStyle(el);
+      const sides = ['top', 'right', 'bottom', 'left'];
+      const bg = cs.backgroundColor;
+      let weight = 0;
+      if ((bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') || cs.backgroundImage !== 'none') weight += 1;
+      if (sides.some((s) => parseFloat(cs.getPropertyValue(`border-${s}-width`)) > 0 && !/^(none|hidden)$/.test(cs.getPropertyValue(`border-${s}-style`)))) weight += 1;
+      if (['top-left', 'top-right', 'bottom-right', 'bottom-left'].some((c) => parseFloat(cs.getPropertyValue(`border-${c}-radius`)) > 0)) weight += 1;
+      if (cs.boxShadow !== 'none') weight += 1;
+      if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) weight += 1;
+      if ([...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) weight += 1;
+      const interactive = el.matches('a[href],button,input,select,textarea,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex^="-"])');
+      return { weight, interactive };
+    };
+    const read = readFingerprints(els, weigh);
     // Fingerprints are read with our marks off; what the page shows now (a restyle rule may hide a member) decides what is reported.
     for (const [e, f] of read) {
       if (f !== null && !shownNow(e)) read.set(e, null);
@@ -154,7 +179,13 @@ export function pageforkComponents(msg) {
       groups.get(f).push(e);
     }
     settleChurn();
-    const big = [...groups].filter(([, m]) => m.length >= minCount).sort((a, b) => b[1].length - a[1].length).slice(0, limit);
+    const big = [...groups]
+      .filter(([f, m]) => {
+        const i = read.info.get(f);
+        return m.length >= minCount && (i.weight > 0 || i.interactive || roleOf(m[0]));
+      })
+      .sort((a, b) => read.info.get(b[0]).weight - read.info.get(a[0]).weight || b[1].length - a[1].length)
+      .slice(0, limit);
     const taken = new Map();
     const exact = (sel, members) => {
       let hit;
@@ -165,21 +196,37 @@ export function pageforkComponents(msg) {
       }
       return hit.length === members.length && hit.every((e) => members.includes(e));
     };
+    // A class token worth naming or selecting by: not generated by a css-in-js library or a bundler.
+    const stableToken = (t) => {
+      if (t.length < 3 || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(t)) return false;
+      if (/^(css|sc|jsx|emotion|styled|svelte|astro|tw)-/i.test(t) || /^[a-z]{1,2}-[a-z0-9]{4,}$/i.test(t)) return false;
+      if ((t.match(/\d/g) ?? []).length * 2 >= t.length) return false;
+      if (t.split(/[-_]/).some((p) => p.length >= 5 && (p.match(/[A-Za-z]\d|\d[A-Za-z]/g) ?? []).length >= 2)) return false;
+      if (/^[A-Za-z]{5,8}$/.test(t) && (t.slice(1).match(/[A-Z]/g) ?? []).length >= 2) return false;
+      return true;
+    };
+    const upper = (w) => w.charAt(0).toUpperCase() + w.slice(1);
     const clusters = big.map(([f, members]) => {
       const first = members[0];
-      const base = (roleOf(first) || first.localName).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'component';
+      const common = [...first.classList].filter((t) => stableToken(t) && members.every((m) => m.classList.contains(t)));
+      const pick = common.findLast((t) => t.endsWith('-root')) ?? common.reduce((best, t) => (t.length > (best?.length ?? 0) ? t : best), undefined);
+      const fromClass = pick ? pick.replace(/-root$/, '').replace(/^(Mui|Kui|Joy)(?=[A-Z])/, '').split(/[-_]+/).map(upper).join('').replace(/[^A-Za-z0-9]/g, '').slice(0, 36) : '';
+      const role = roleOf(first);
+      const base = fromClass || (role ? upper(role) : upper(first.localName)).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
       const n = (taken.get(base) ?? 0) + 1;
       taken.set(base, n);
       // A tag path (tag names only, never classes or ids) that matches the members and nothing else, if there is one.
       const explicit = first.getAttribute('role')?.trim();
       const last = [first.localName, ...(explicit ? [`${first.localName}[role="${explicit.replace(/["\\]/g, '\\$&')}"]`] : [])];
       const path = [first.parentElement, first.parentElement?.parentElement].map((e) => e?.localName);
-      const tries = [...last, ...last.map((l) => `${path[0]}>${l}`), ...last.map((l) => `${path[1]}>${path[0]}>${l}`)].filter((s) => !s.startsWith('undefined') && !s.includes('>undefined'));
+      const byClass = [...(pick ? [pick] : []), ...common.filter((t) => t !== pick)].map((t) => `${first.localName}.${CSS.escape(t)}`);
+      const tries = [...byClass, ...last, ...last.map((l) => `${path[0]}>${l}`), ...last.map((l) => `${path[1]}>${path[0]}>${l}`)].filter((s) => !s.startsWith('undefined') && !s.includes('>undefined'));
       const rect = first.getBoundingClientRect();
       return {
         id: hash([f]).toString(36),
         name: n === 1 ? base : `${base}-${n}`,
         count: members.length,
+        weight: read.info.get(f).weight,
         fingerprint: f,
         selector: tries.find((s) => exact(s, members)) ?? null,
         sampleHtml: first.outerHTML.slice(0, 2000),
@@ -267,7 +314,10 @@ export function pageforkComponents(msg) {
 
   // ---- design export captures. State lives on __pageforkCapture, never on __pageforkComponents, which stop() can delete.
   const clean = (n) => {
-    for (const x of [n, ...n.querySelectorAll('*')]) for (const a of [...x.attributes]) if (a.name === KEY || a.name === RID || a.name === OUT) x.removeAttribute(a.name);
+    for (const x of [n, ...n.querySelectorAll('*')]) {
+      for (const a of [...x.attributes]) if (a.name.startsWith('data-pagefork-')) x.removeAttribute(a.name);
+      if (x.getAttribute('style') === '') x.removeAttribute('style');
+    }
     return n;
   };
   // Cut to 20000 UTF-16 units without splitting a surrogate pair.
@@ -324,7 +374,7 @@ export function pageforkComponents(msg) {
     C.orig = orig;
     const els = inst.hasAttribute(REP) ? [inst] : node ? [orig, node] : [orig];
     reveal(C, els);
-    return { count, rect: docRect(els), rendered: node ? clean(node.cloneNode(true)).outerHTML : null };
+    return { count, rect: docRect(els), view: { x: scrollX, y: scrollY, dpr: devicePixelRatio }, rendered: node ? clean(node.cloneNode(true)).outerHTML : null };
   }
   if (msg.captureBefore !== undefined) {
     const C = globalThis.__pageforkCapture;
@@ -337,7 +387,7 @@ export function pageforkComponents(msg) {
       for (const a of [...x.attributes]) if (a.name.startsWith('data-pagefork-')) x.removeAttribute(a.name);
       if (x.getAttribute('style') === '') x.removeAttribute('style');
     }
-    return { rect: docRect([orig]), original: cut(c.outerHTML) };
+    return { rect: docRect([orig]), view: { x: scrollX, y: scrollY, dpr: devicePixelRatio }, original: cut(c.outerHTML) };
   }
   if (msg.captureEnd !== undefined) {
     const C = globalThis.__pageforkCapture;

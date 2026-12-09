@@ -1322,7 +1322,7 @@ test('replay: onCommitted inserts tokens sheets in the leading css run, same tex
 });
 
 // ---- capture_component and the export reads
-function capRig({ runtime, sessions, access = allowAll, sets = {}, url = TP } = {}) {
+function capRig({ runtime, sessions, visible, access = allowAll, sets = {}, url = TP } = {}) {
   const store = createEditStore(memStorage({ sets }));
   const log = [];
   const c = createCommands({
@@ -1334,11 +1334,12 @@ function capRig({ runtime, sessions, access = allowAll, sets = {}, url = TP } = 
     css: { insert: async () => void log.push(['insert']), remove: async () => void log.push(['remove']) },
     runtime: { run: async (id, msg) => (log.push(['run', msg]), runtime(msg)) },
     sessions: sessions ?? { send: async () => async (m, p) => (log.push(['cdp', m]), { data: 'PNG' }) },
+    visible: visible ?? { shot: async () => { throw new Error('no visible fake'); } },
     warn: () => {},
   });
   return { c, store, log };
 }
-const rt = (over = {}) => (m) => (m.captureAfter ? { count: 2, rect: { x: 1, y: 2, width: 3, height: 4 }, rendered: '<i></i>' } : m.captureBefore ? { rect: { x: 1, y: 2, width: 3, height: 4 }, original: '<b></b>' } : { ok: true, ...over });
+const rt = (over = {}) => (m) => (m.captureAfter ? { count: 2, rect: { x: 1, y: 2, width: 3, height: 4 }, view: { x: 0, y: 5, dpr: 2 }, rendered: '<i></i>' } : m.captureBefore ? { rect: { x: 1, y: 2, width: 3, height: 4 }, view: { x: 0, y: 5, dpr: 2 }, original: '<b></b>' } : { ok: true, ...over });
 const addComp = (store, set = 'S', pattern = 'https://a.com/*') => store.add({ pattern, kind: 'component', payload: CP(), set });
 const msgs = (log) => log.filter((l) => l[0] === 'run').map((l) => Object.keys(l[1])[0]);
 
@@ -1367,12 +1368,47 @@ test('capture_component: a screenshot that throws mid-hold still restores', asyn
   assert.deepEqual(msgs(l2).slice(-2), ['skip', 'captureEnd']);
 });
 
-test('capture_component: debugger refused gives html samples, no pngs, and an error entry', async () => {
-  const { c, store } = capRig({ runtime: rt(), sessions: { send: async () => { throw new Error('Another debugger is already attached'); } } });
+test('capture_component: debugger refused and the visible shot refused too gives html samples, no pngs, and the failure with the debugger message', async () => {
+  const { c, store } = capRig({ runtime: rt(), sessions: { send: async () => { throw new Error('Another debugger is already attached'); } }, visible: { shot: async () => { throw new Error('the tab must be visible in its window for a screenshot without the debugger'); } } });
   await addComp(store);
   const r = await c.commands.capture_component({ tabId: 1, id: 'e1' });
   assert.deepEqual([r.rendered, r.original, r.after, r.before], ['<i></i>', '<b></b>', undefined, undefined]);
-  assert.match(r.errors[0], /debugger: Another debugger is already attached/);
+  assert.match(r.errors[0], /^screenshot: the tab must be visible.*\(debugger: Another debugger is already attached\)$/);
+});
+
+test('capture_component: with the debugger refused, captureVisibleTab samples are used, clipped to rect and view', async () => {
+  const calls = [];
+  const { c, store, log } = capRig({ runtime: rt(), sessions: { send: async () => { throw new Error('another extension or DevTools is using the debugger on this tab'); } }, visible: { shot: async (tabId, o) => (calls.push([tabId, o]), 'VIS') } });
+  await addComp(store);
+  const r = await c.commands.capture_component({ tabId: 1, id: 'e1' });
+  assert.deepEqual([r.after, r.before, r.method, r.errors], ['VIS', 'VIS', 'captureVisibleTab', []]);
+  const clip = { rect: { x: 1, y: 2, width: 3, height: 4 }, view: { x: 0, y: 5, dpr: 2 } };
+  assert.deepEqual(calls, [[1, { format: 'png', clip }], [1, { format: 'png', clip }]]);
+  assert.deepEqual(msgs(log), ['captureAfter', 'skip', 'captureBefore', 'skip', 'captureEnd']);
+});
+
+test('capture_component: with the debugger available the method is debugger and visible.shot is never called', async () => {
+  let n = 0;
+  const { c, store } = capRig({ runtime: rt(), visible: { shot: async () => void n++ } });
+  await addComp(store);
+  assert.equal((await c.commands.capture_component({ tabId: 1, id: 'e1' })).method, 'debugger');
+  assert.equal(n, 0);
+});
+
+test('screenshot: debugger first; when attaching fails the visible tab is captured, fullPage says it is the visible area only', async () => {
+  const busy = 'another extension or DevTools is using the debugger on this tab';
+  const mk = (visible, sessions) => capRig({ runtime: rt(), sessions, visible }).c.commands.screenshot;
+  const down = { send: async () => { throw new Error(busy); } };
+  assert.deepEqual(await mk({ shot: async () => 'JPG' }, down)({ tabId: 1 }), { data: 'JPG', method: 'captureVisibleTab' });
+  assert.deepEqual(await mk({ shot: async () => 'JPG' }, down)({ tabId: 1, fullPage: true }), { data: 'JPG', method: 'captureVisibleTab', note: 'visible area only; full page needs the debugger' });
+  const V = 'the tab must be visible in its window for a screenshot without the debugger';
+  await assert.rejects(mk({ shot: async () => { throw new Error(V); } }, down)({ tabId: 1 }), new RegExp(`${V}.*\\(debugger: ${busy}\\)`));
+  let n = 0;
+  const calls = [];
+  const up = { send: async () => async (m, p) => (calls.push([m, p]), { data: 'PNG' }) };
+  assert.deepEqual(await mk({ shot: async () => void n++ }, up)({ tabId: 1 }), { data: 'PNG', method: 'debugger' });
+  assert.deepEqual(calls, [['Page.captureScreenshot', { format: 'jpeg', quality: 70 }]]);
+  assert.equal(n, 0);
 });
 
 test('capture_component: tab gone, no access, held by the panel, set off, pattern off, zero instances', async () => {

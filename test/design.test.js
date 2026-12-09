@@ -109,3 +109,11 @@ test('type inference keeps the value: quoted commas stay in one family, out-of-r
   for (const [k, v] of [['extreme', nines], ['size', `${nines}px`], ['time', `${nines}ms`], ['w', `-${nines}`]]) assert.deepEqual(tokenEntry(k, v), { $value: v }, k);
   assert.deepEqual(tokenEntry('weight', '9'.repeat(400)), { $value: '9'.repeat(400) });
 });
+
+test('identical capture notes appear once in spec.md', () => {
+  const data = { name: 's', overview: '', enabled: true, edits: [comp('e1', 'Card')] };
+  const captures = { e1: { present: true, count: 1, rendered: null, original: '<i></i>', errors: ['screenshot: X', 'screenshot: X', 'debugger: Y'] } };
+  const spec = map(buildDesignSystem({ data, captures }))['components/Card/spec.md'];
+  assert.equal(spec.split('- screenshot: X').length - 1, 1);
+  assert.equal(spec.split('- debugger: Y').length - 1, 1);
+});

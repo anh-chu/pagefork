@@ -120,7 +120,7 @@ export function buildDesignSystem({ data, tabUrl = null, captures = {}, captureN
     const dir = `components/${f}`;
     const present = cap?.present === true;
     const used = varsOf(cfg.css, cfg.template);
-    const notes = [...(cap?.errors ?? []), ...(cap?.error ? [`not captured: ${cap.error}`] : []), ...(!cap && captureNote ? [`not captured: ${captureNote}`] : [])];
+    const notes = [...new Set([...(cap?.errors ?? []), ...(cap?.error ? [`not captured: ${cap.error}`] : []), ...(!cap && captureNote ? [`not captured: ${captureNote}`] : [])])];
     const where = present
       ? `${cap.count}`
       : cap?.held

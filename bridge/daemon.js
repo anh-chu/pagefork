@@ -176,11 +176,11 @@ export function createDaemon({
     },
     screenshot: async (a) => {
       const tab = await target(a.tab);
-      const data = await call('screenshot', { tabId: tab.id, fullPage: a.fullPage });
+      const { data, method, note } = await call('screenshot', { tabId: tab.id, fullPage: a.fullPage });
       await mkdir(shotDir, { recursive: true });
       const file = path.join(shotDir, `tab${tab.id}-${Date.now()}.jpg`);
       await writeFile(file, Buffer.from(data, 'base64'));
-      return { text: `${tab.url}\nSaved ${file}`, image: { data, mimeType: 'image/jpeg' } };
+      return { text: `${tab.url}\nSaved ${file}\nmethod: ${method}${note ? ` (${note})` : ''}`, image: { data, mimeType: 'image/jpeg' } };
     },
     reload_tab: async (a) => {
       const tab = await target(a.tab);
@@ -223,7 +223,10 @@ export function createDaemon({
         captures[e.id] = { error: err.message };
       }
       const c = captures[e.id];
-      for (const m of [c.error && `not captured: ${c.error}`, ...(c.errors ?? [])]) if (m) failures.push(`${e.payload.name}: ${m}`);
+      for (const m of [c.error && `not captured: ${c.error}`, ...(c.errors ?? [])]) {
+        const line = m && `${e.payload.name}: ${m}`;
+        if (line && !failures.includes(line)) failures.push(line);
+      }
     }
     if (!tab) failures.push(`nothing captured: ${captureNote}`);
     const files = buildDesignSystem({ data, tabUrl: tab?.url ?? null, captures, captureNote });
@@ -255,9 +258,10 @@ export function createDaemon({
         throw err;
       }
     }
+    const methods = [...new Set(Object.values(captures).filter((c) => c.present && c.method).map((c) => c.method))];
     const tokens = Object.keys(JSON.parse(files.find(([r]) => r === 'tokens.json')[1])).length;
     const comps = data.edits.filter((x) => x.kind === 'component').length;
-    return [`Wrote ${files.length} file(s) to ${dir}: ${comps} component(s), ${tokens} token(s)`, `Capture tab: ${tab?.url ?? 'none'}`, ...failures.map((f) => `Capture problem: ${f}`)].join('\n');
+    return [`Wrote ${files.length} file(s) to ${dir}: ${comps} component(s), ${tokens} token(s)`, `Capture tab: ${tab?.url ?? 'none'}`, ...(methods.length ? [`Screenshot method: ${methods.join(', ')}`] : []), ...failures.map((f) => `Capture problem: ${f}`)].join('\n');
   }
 
   const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, z.object(t.shape)]));

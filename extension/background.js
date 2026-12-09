@@ -6,6 +6,7 @@ import { pageforkComponents } from './components.js';
 import { createMarks, IDLE_COLOR } from './marks.js';
 import { urlMatches } from './lib/match.js';
 import { originPattern } from './lib/access.js';
+import { createVisibleShot, cropPng } from './lib/shot.js';
 
 const KA_MS = 20000;
 const STALE_MS = 50000;
@@ -77,7 +78,18 @@ const access = {
     return Boolean(o) && chrome.permissions.contains({ origins: [o] });
   },
 };
-const { commands, panel, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, marks, page, access });
+// A screenshot without the debugger (another extension or DevTools holds it): the visible area of the tab.
+const visible = {
+  shot: createVisibleShot({
+    permissions: chrome.permissions,
+    tabs: chrome.tabs,
+    windows: chrome.windows,
+    // two animation frames, so the last DOM change (a skipped replacement) is painted before the capture
+    frame: (tabId) => chrome.scripting.executeScript({ target: { tabId }, func: () => new Promise((r) => { setTimeout(r, 500); requestAnimationFrame(() => requestAnimationFrame(r)); }) }),
+    crop: cropPng,
+  }),
+};
+const { commands, panel, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access });
 const quiet = (p) => p.catch((err) => console.warn('badge', err.message));
 
 // Listeners are registered at top level so a navigation wakes a suspended service worker.

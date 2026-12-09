@@ -7,7 +7,7 @@ import { noAccessMessage } from './lib/access.js';
 import { tokensCss } from './lib/tokens.js';
 
 // deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}, sessions {send(tabId)},
-// marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, runtime {run(tabId, msg)} (components.js), warn
+// visible {shot(tabId, {format, quality, clip})} (lib/shot.js: a screenshot without the debugger), marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, runtime {run(tabId, msg)} (components.js), warn
 const needsDebugger = (e) => e.kind === 'html' || e.kind === 'js'; // css and component edits apply without one
 const hasCss = (e) => e.kind === 'css' || e.kind === 'component' || e.kind === 'tokens';
 const isComponent = (e) => e.kind === 'component';
@@ -19,7 +19,7 @@ const liveOf = (c) => Object.fromEntries(['name', 'selector', 'fingerprint', 'le
 const ruleOf = (e) => ({ id: e.id, ...liveOf(componentConfig(e.payload)) });
 const configs = (p) => [componentConfig(p), ...Object.keys(p.variants ?? {}).map((v) => componentConfig(p, v))];
 
-export function createCommands({ store, tabs, css, runtime, sessions, marks, page, access, warn = console.warn }) {
+export function createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access, warn = console.warn }) {
   // Site access is optional: a command on a page Pagefork may not touch fails with what to tell the user.
   const needAccess = async (tabId) => {
     const url = await tabs.url(tabId);
@@ -187,7 +187,22 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
     list_tabs: () => tabs.list(),
     reload_tab: async ({ tabId }) => void (await tabs.reload(tabId)),
     get_html: ({ tabId, selector }) => withSend(tabId, (send) => getHtml(send, selector)),
-    screenshot: ({ tabId, fullPage }) => withSend(tabId, (send) => screenshot(send, { fullPage })),
+    screenshot: async ({ tabId, fullPage }) => {
+      await needAccess(tabId);
+      await tabs.wake(tabId);
+      let send;
+      try {
+        send = await sessions.send(tabId);
+      } catch (attachErr) {
+        try {
+          const data = await visible.shot(tabId, { format: 'jpeg', quality: 70 });
+          return { data, method: 'captureVisibleTab', ...(fullPage && { note: 'visible area only; full page needs the debugger' }) };
+        } catch (shotErr) {
+          throw new Error(`${shotErr.message} (debugger: ${attachErr.message})`);
+        }
+      }
+      return { data: await screenshot(send, { fullPage }), method: 'debugger' };
+    },
     run_js: async (a) => {
       const r = await withSend(a.tabId, (send) => runJs(send, a.code));
       return { ...r, ...(await remember(a, 'js', { code: a.code })) };
@@ -299,30 +314,40 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       if (held.get(tabId)?.has(id)) return { present: false, held: true };
       const errors = [];
       let send = null;
+      let attachMsg = '';
       try {
         send = await sessions.send(tabId);
       } catch (err) {
-        errors.push(`debugger: ${err.message}`);
+        attachMsg = err.message;
       }
-      const shot = async (rect) => {
-        if (!send || !rect) return undefined;
+      const out = { present: false };
+      // The debugger when it is free, else the visible area of the tab.
+      const shot = async (rect, view) => {
+        if (!rect) return undefined;
         if (!rect.width || !rect.height) return void errors.push('instance has no box');
-        return clipShot(send, rect).catch((err) => void errors.push(`screenshot: ${err.message}`));
+        try {
+          const img = send ? await clipShot(send, rect) : await visible.shot(tabId, { format: 'png', clip: { rect, view } });
+          out.method = send ? 'debugger' : 'captureVisibleTab';
+          return img;
+        } catch (err) {
+          errors.push(`screenshot: ${err.message}${send ? '' : ` (debugger: ${attachMsg})`}`);
+          return undefined;
+        }
       };
       const a = await runtime.run(tabId, { captureAfter: { id } });
       if (!a?.count) {
         await runtime.run(tabId, { captureEnd: true }).catch(() => {});
         return { present: false, count: 0, reason: '0 instances on the captured page' };
       }
-      const out = { present: true, count: a.count, rendered: a.rendered, errors };
+      Object.assign(out, { present: true, count: a.count, rendered: a.rendered, errors });
       try {
-        out.after = await shot(a.rect);
+        out.after = await shot(a.rect, a.view);
         await runtime.run(tabId, { skip: id });
         const b = await runtime.run(tabId, { captureBefore: true });
         if (b?.lost) errors.push('instance left the page during capture');
         else if (b) {
           out.original = b.original;
-          out.before = await shot(b.rect);
+          out.before = await shot(b.rect, b.view);
         }
       } catch (err) {
         errors.push(`capture: ${err.message}`);

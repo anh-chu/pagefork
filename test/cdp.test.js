@@ -150,3 +150,36 @@ test('screenshot: viewport by default; fullPage clips to the content size, heigh
   assert.equal(p.captureBeyondViewport, true);
   assert.deepEqual(p.clip, { x: 0, y: 0, width: 1200, height: MAX_SHOT_HEIGHT, scale: 1 });
 });
+
+test('sessions: another holder of the debugger gives a clear message and is not cached; our own surviving attach is reused', async () => {
+  let probe = 'not attached';
+  let attaches = 0;
+  const sent = [];
+  const dbg = {
+    attach: async ({ tabId }) => { attaches++; throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`); },
+    sendCommand: async (t, m) => {
+      sent.push(m);
+      if (probe === 'not attached') throw new Error(`Debugger is not attached to the tab with id: ${t.tabId}.`);
+      return { result: {} };
+    },
+  };
+  const s = createSessions(dbg);
+  await assert.rejects(s.send(2), /^Error: another extension or DevTools is using the debugger on this tab$/);
+  await assert.rejects(s.send(2), /another extension or DevTools/);
+  assert.equal(attaches, 2, 'not cached: a second send attaches again');
+  probe = 'ours';
+  const send = await s.send(2);
+  await send('X');
+  await send('Y');
+  assert.equal(attaches, 3, 'reused after the probe resolved: no re-attach');
+  assert.equal(sent.at(-1), 'Y');
+});
+
+test('sessions: an attach that succeeds while another client holds the tab (Dia) is caught by the probe', async () => {
+  const dbg = {
+    attach: async () => {},
+    sendCommand: async (t) => { throw new Error(`Debugger is not attached to the tab with id: ${t.tabId}.`); },
+  };
+  const s = createSessions(dbg);
+  await assert.rejects(s.send(5), /^Error: another extension or DevTools is using the debugger on this tab$/);
+});
