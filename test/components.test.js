@@ -1143,3 +1143,17 @@ test('panel R3 blocker 2: an outline by rule ids marks only those rules\' instan
   await p.run({ outline: null });
   assert.deepEqual(await outlined(), []);
 });
+
+test('panel re-review 2: an outline by rule ids stays on the replacement a variant switch renders', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><div id="low"><button class="b">2</button></div>`);
+  const rule = (template) => ({ id: 'e2', name: 'Button', selector: '#low > button', level: 'replace', template });
+  await p.run({ sync: [rule('<a class="rep">{{text}}</a>')] });
+  await p.run({ outline: { ids: ['e2'] } });
+  await p.run({ sync: [rule('<span class="rep2">{{text}}</span>')] });
+  await p.frames(2);
+  assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => e.className)), ['rep2']);
+  await p.run({ outline: null });
+  await p.run({ sync: [rule('<a class="rep">{{text}}</a>')] });
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-o]').length), 0, 'a cleared outline does not come back');
+});

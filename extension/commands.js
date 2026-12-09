@@ -60,6 +60,8 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return {};
     }
     const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
+    // The caller already applied it to this document: replay must not insert it again, and a restore must treat it as on the page.
+    if (a.url && urlMatches(e.pattern, a.url)) navs.get(a.tabId)?.done.add(e.id);
     // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
     // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
     const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));

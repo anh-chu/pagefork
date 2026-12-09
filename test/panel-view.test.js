@@ -60,3 +60,10 @@ test('components blocker 6: the variants offered are those every edit of the com
   const [r] = components([set('s', two)], {});
   assert.deepEqual(r.variants, ['regular']);
 });
+
+test('coverage: one component whose edits differ in level splits its instances by each edit\'s level', () => {
+  const rows = components([set('s', [comp('e1', 'Card'), comp('e2', 'Card', { level: 'replace', template: '<div></div>' })])], { e1: 1, e2: 3 });
+  assert.equal(rows.length, 1);
+  const c = coverage(rows, { f: { members: 0, marked: 0 } });
+  assert.deepEqual([c.restyled, c.replaced], [1, 3]);
+});

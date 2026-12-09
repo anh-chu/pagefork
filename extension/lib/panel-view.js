@@ -37,7 +37,10 @@ export function components(sets, counts = {}, prev = {}, held = []) {
       const cfg = componentConfig(edits[0].payload);
       const isHeld = ids.some((id) => held.includes(id));
       const count = !s.enabled ? 0 : isHeld ? (prev[key] ?? 0) : ids.reduce((n, id) => n + (counts[id] ?? 0), 0);
-      rows.push({ key, set: s.name, name, ids, level: cfg.level, variant: edits[0].payload.variant, variants: Object.keys(edits[0].payload.variants ?? {}).filter((v) => edits.every((e) => Object.hasOwn(e.payload.variants ?? {}, v))), count, enabled: s.enabled });
+      // Per level, for coverage: edits of one component can differ in level (or variant).
+      const byLevel = {};
+      if (s.enabled && !isHeld) for (const e of edits) byLevel[componentConfig(e.payload).level] = (byLevel[componentConfig(e.payload).level] ?? 0) + (counts[e.id] ?? 0);
+      rows.push({ key, set: s.name, name, ids, level: cfg.level, variant: edits[0].payload.variant, variants: Object.keys(edits[0].payload.variants ?? {}).filter((v) => edits.every((e) => Object.hasOwn(e.payload.variants ?? {}, v))), count, byLevel, enabled: s.enabled });
     }
   }
   return rows;
@@ -59,7 +62,7 @@ export function clusters(detected, stats, saved) {
 // Share of this page's component instances an enabled rule covers. null until the page has been scanned.
 export function coverage(rows, stats) {
   if (!stats) return null;
-  const by = (level) => rows.filter((r) => r.enabled && r.level === level).reduce((n, r) => n + r.count, 0);
+  const by = (level) => rows.filter((r) => r.enabled).reduce((n, r) => n + (r.byLevel ? (r.byLevel[level] ?? 0) : r.level === level ? r.count : 0), 0);
   const replaced = by('replace');
   const reshaped = by('reshape');
   const restyled = by('restyle');

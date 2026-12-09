@@ -231,8 +231,13 @@ export function pageforkComponents(msg) {
     return { counts: globalThis.__pageforkComponents?.counts ?? {}, clusters: out };
   }
 
+  // The instances of exactly these rules (a name can be shared by rules of other sets): their replacements, and the
+  // originals of restyle/reshape rules that are not hidden.
+  const ruleInstances = (ids, owner) => [...document.querySelectorAll(`[${REP}][${RID}],[${MARK}]:not([${HID}])`)].filter((e) => (e.hasAttribute(REP) ? ids.has(e.getAttribute(RID)) : ids.has(String(owner?.get(e)))));
   if (msg.outline !== undefined) {
     const o = msg.outline;
+    const G = globalThis.__pageforkComponents;
+    if (G) G.outlineIds = Array.isArray(o?.ids) ? new Set(o.ids.map(String)) : null; // kept on nodes later passes render
     for (const e of document.querySelectorAll(`[${OUT}]`)) e.removeAttribute(OUT);
     let count = 0;
     let first = null;
@@ -242,11 +247,7 @@ export function pageforkComponents(msg) {
       count = found.length;
       first = found[0] ?? null;
     } else if (Array.isArray(o?.ids)) {
-      // The instances of exactly these rules (a name can be shared by rules of other sets): their replacements, and the
-      // originals of restyle/reshape rules that are not hidden.
-      const ids = new Set(o.ids.map(String));
-      const owner = globalThis.__pageforkComponents?.owner;
-      const found = [...document.querySelectorAll(`[${REP}][${RID}],[${MARK}]:not([${HID}])`)].filter((e) => (e.hasAttribute(REP) ? ids.has(e.getAttribute(RID)) : ids.has(String(owner?.get(e)))));
+      const found = ruleInstances(new Set(o.ids.map(String)), globalThis.__pageforkComponents?.owner);
       for (const e of found) e.setAttribute(OUT, '');
       count = found.length;
       first = found.find(shownNow) ?? found[0] ?? null;
@@ -496,6 +497,12 @@ export function pageforkComponents(msg) {
       removed = true;
     }
     for (const el of document.querySelectorAll(`[${HID}]`)) if (!hidden.has(el)) unhideEl(el);
+    let outOn = null;
+    if (S.outlineIds) {
+      const on = (outOn = new Set(ruleInstances(S.outlineIds, S.owner)));
+      for (const e of document.querySelectorAll(`[${OUT}]`)) if (!on.has(e)) e.removeAttribute(OUT);
+      for (const e of on) if (!e.hasAttribute(OUT)) e.setAttribute(OUT, '');
+    }
     // An original the page detached is out of the document sweep above but stays ours to unhide when it comes back.
     for (const el of S.hid) {
       if (hidden.has(el)) continue;
@@ -510,6 +517,7 @@ export function pageforkComponents(msg) {
       if ((t.nodeType === 3 ? t.parentNode : t)?.closest?.(OURS)) return true;
       if (r.type === 'childList') return [...r.addedNodes, ...r.removedNodes].every((n) => n.nodeType === 1 && (n.hasAttribute(REP) || n.hasAttribute(INS)));
       if (r.type !== 'attributes') return false;
+      if (r.attributeName === OUT) return Boolean(outOn) && t.hasAttribute(OUT) === outOn.has(t);
       if (r.attributeName === MARK) return t.getAttribute(MARK) === (want.get(t)?.name ?? null);
       if (r.attributeName === HID) return t.hasAttribute(HID) === hidden.has(t);
       if (r.attributeName === 'style') return hidden.has(t) && isHidden(t);

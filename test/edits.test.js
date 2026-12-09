@@ -1202,3 +1202,17 @@ test('panel blocker 4: the DOM-ready replay does not put a held component css ba
   await c.panel.restore(1, P);
   assert.deepEqual(inserts(log), [[1, 'article{color:red}']]);
 });
+
+test('panel re-review 3: a component saved live while the page loads comes back on After', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'x' }, set: 'S' });
+  await c.onCommitted(1, P, 'd1');
+  const r = await c.commands.set_component({ tabId: 1, url: P, name: 'live', selector: 'article', css: 'article{color:red}', persist: true, pattern: P, set: 'S' });
+  await c.panel.hold(1, P, [r.editId]);
+  log.length = 0;
+  await c.panel.restore(1, P);
+  assert.deepEqual(inserts(log), [[1, 'article{color:red}']]);
+  log.length = 0;
+  await c.onDomReady(1, P, 'd1');
+  assert.deepEqual(inserts(log), [], 'replay does not insert it a second time');
+});

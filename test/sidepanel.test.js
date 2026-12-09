@@ -85,7 +85,7 @@ async function open(t, scenario, { width = 320, scheme = 'light' } = {}) {
           return { ok: true, result: r ?? {} };
         },
       },
-      storage: { session: { get: async (k) => (window.__cfg.cache && k === 'detect:1' ? { [k]: window.__cfg.cache } : {}), set: async (o) => void log.writes.push(o) }, onChanged: ev() },
+      storage: { session: { get: async (k) => (window.__cfg.cache && k === 'detect:1' ? { [k]: window.__cfg.cache } : {}), set: async (o) => { if (window.__writeGate && Object.keys(o).some((k) => k.startsWith('detect:'))) await window.__writeGate; log.writes.push(o); } }, onChanged: ev() },
       permissions: { contains: async () => window.__cfg.access, request: async (o) => (log.requests.push(o), true), onAdded: ev(), onRemoved: ev() },
       webNavigation: { onCommitted: ev(), getFrame: async ({ tabId }) => ({ documentId: window.__docs?.[tabId] ?? 'doc1' }) },
     };
@@ -320,5 +320,20 @@ test('panel blocker 1: a same-tab navigation during a scan discards the old page
   await p.page.evaluate(() => window.__release());
   await p.settle();
   assert.deepEqual(await detectWrites(p), []);
+  assert.equal(await p.page.locator('.item:has-text("Slow")').count(), 0);
+});
+
+test('panel re-review 1: a same-tab navigation while the scan result is being cached keeps the old page\'s clusters out of the view', { skip }, async (t) => {
+  const p = await open(t, 'rows');
+  await p.page.evaluate(() => {
+    window.__cfg.detected = [{ id: 'k9', name: 'Slow', count: 3, fingerprint: 'slow|fp', selector: null, sampleHtml: '', rect: {} }];
+    window.__writeGate = new Promise((r) => (window.__releaseWrite = r));
+  });
+  await p.page.click('#find');
+  await p.settle();
+  await p.page.evaluate(() => { window.__docs = { 1: 'doc2' }; chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 }); });
+  await p.settle();
+  await p.page.evaluate(() => window.__releaseWrite());
+  await p.settle();
   assert.equal(await p.page.locator('.item:has-text("Slow")').count(), 0);
 });

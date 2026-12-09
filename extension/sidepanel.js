@@ -138,7 +138,8 @@ async function find() {
     if ((await documentOf(tabId)) === documentId) {
       const entry = { documentId, clusters: found.map(({ id, name, count, fingerprint }) => ({ id, name, count, fingerprint })) };
       await chrome.storage.session.set({ [cacheKey(tabId)]: entry });
-      if (state.tabId === tabId) state.detect = entry;
+      // The tab may have navigated while the cache was written: only a result for the document it shows reaches the view.
+      if (state.tabId === tabId && (await documentOf(tabId)) === documentId) state.detect = entry;
     }
     await refresh();
   } catch (e) {
