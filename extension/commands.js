@@ -28,6 +28,10 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
   const setsOn = async (url) => [...new Set((await store.matching(url, KINDS)).map((e) => e.set))];
   const stampPage = async (tabId, url) => page.stamp(tabId, await setsOn(url)).catch((err) => warn('stamp', err.message));
 
+  // One variant switch at a time end to end: two overlapping switches must not interleave their css swaps (the store
+  // write alone is serialised), or a tab can keep both variants' sheets.
+  let variantTurn = Promise.resolve();
+
   // Hand the tab's component rules to the in-page runtime (replaces what it had). Skipped on pages without site access.
   const syncComponents = async (tabId, url, { skipEmpty = false } = {}) => {
     if (!(await access.has(url ?? ''))) return;
@@ -114,6 +118,27 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
     }
   }
 
+  async function switchVariant({ name, variant, set = 'default' }) {
+    const { before, after, on } = await store.useVariant(set, name, variant);
+    if (!on) return { on: false, tabs: 0 };
+    const tabsDone = new Set();
+    for (const t of await tabs.list()) {
+      if (!(await access.has(t.url ?? ''))) continue;
+      const changed = after.filter((e) => urlMatches(e.pattern, t.url));
+      if (!changed.length) continue;
+      // Re-insert from the first changed sheet on, in creation order, so the cascade equals a reload's replay.
+      const sheets = (await store.matching(t.url, KINDS)).filter(hasCss);
+      const from = sheets.findIndex((e) => changed.some((c) => c.id === e.id));
+      const old = (e) => before.find((b) => b.id === e.id) ?? e;
+      const redo = sheets.slice(from);
+      for (const e of redo) await css.remove(t.id, cssOf(old(e))).catch((err) => warn('removeCSS', err.message));
+      for (const e of redo) await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
+      await syncComponents(t.id, t.url);
+      tabsDone.add(t.id);
+    }
+    return { on: true, tabs: tabsDone.size };
+  }
+
   // After edits are deleted: take their css out of open tabs and recount those tabs' badges.
   async function dropCss(edits) {
     const touched = new Map();
@@ -180,25 +205,10 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return { matched: check?.count ?? 0, ...(await remember(a, 'component', payload)) };
     },
     // Switch the variant in use; every open tab the edit covers changes at once, no reload.
-    use_variant: async ({ name, variant, set = 'default' }) => {
-      const { before, after, on } = await store.useVariant(set, name, variant);
-      if (!on) return { on: false, tabs: 0 };
-      const tabsDone = new Set();
-      for (const t of await tabs.list()) {
-        if (!(await access.has(t.url ?? ''))) continue;
-        const changed = after.filter((e) => urlMatches(e.pattern, t.url));
-        if (!changed.length) continue;
-        // Re-insert from the first changed sheet on, in creation order, so the cascade equals a reload's replay.
-        const sheets = (await store.matching(t.url, KINDS)).filter(hasCss);
-        const from = sheets.findIndex((e) => changed.some((c) => c.id === e.id));
-        const old = (e) => before.find((b) => b.id === e.id) ?? e;
-        const redo = sheets.slice(from);
-        for (const e of redo) await css.remove(t.id, cssOf(old(e))).catch((err) => warn('removeCSS', err.message));
-        for (const e of redo) await css.insert(t.id, cssOf(e)).catch((err) => warn('insertCSS', err.message));
-        await syncComponents(t.id, t.url);
-        tabsDone.add(t.id);
-      }
-      return { on: true, tabs: tabsDone.size };
+    use_variant: (a) => {
+      const run = variantTurn.then(() => switchVariant(a));
+      variantTurn = run.catch(() => {});
+      return run;
     },
     add_css: async (a) => {
       await needAccess(a.tabId);

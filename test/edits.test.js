@@ -965,3 +965,43 @@ test('existing data: a 0.4.0 restyle payload replays as before, and an old css-o
   assert.deepEqual(inserts(log), [[1, 'old{}']]);
   assert.deepEqual(runs(log).at(-1)[2].sync, [{ id: 'e1', name: 'btn', selector: '#app > button', level: 'restyle' }]);
 });
+
+test('use_variant R5: overlapping switches end with exactly the last variant sheet applied, whatever pauses in the css adapter', async () => {
+  const store = createEditStore(memStorage());
+  const sheets = []; // what the tab has: [css]
+  let release;
+  let paused = false;
+  const gate = new Promise((r) => (release = r));
+  const c = createCommands({
+    store,
+    marks: quietMarks,
+    access: allowAll,
+    tabs: { list: async () => [{ id: 1, url: P }], url: async () => P, reload: async () => {}, wake: async () => {}, matching: async () => [] },
+    runtime: { run: async () => ({ count: 0 }) },
+    css: {
+      insert: async (id, css) => void sheets.push(css),
+      remove: async (id, css) => {
+        if (css === 'base{}' && !paused) { // use_variant A's old css removal waits here
+          paused = true;
+          await gate;
+        }
+        const i = sheets.indexOf(css);
+        if (i >= 0) sheets.splice(i, 1);
+      },
+    },
+    sessions: { send: async () => async () => ({}) },
+    page: { stamp: async () => {} },
+    warn: () => {},
+  });
+  const variants = { A: { css: 'A{}' }, B: { css: 'B{}' } };
+  await store.add({ pattern: P, kind: 'component', payload: REPLACE({ variants }), set: 'S' });
+  sheets.push('base{}');
+  const a = c.commands.use_variant({ name: 'btn', variant: 'A', set: 'S' });
+  await new Promise((r) => setTimeout(r, 20));
+  const b = c.commands.use_variant({ name: 'btn', variant: 'B', set: 'S' });
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  assert.deepEqual(await Promise.all([a, b]), [{ on: true, tabs: 1 }, { on: true, tabs: 1 }]);
+  assert.deepEqual(sheets, ['B{}']);
+  assert.equal((await store.list())[0].payload.variant, 'B');
+});

@@ -568,3 +568,80 @@ test('set editor: a replace row shows its template next to the css; saving uncha
   await page.locator('.edit textarea').nth(1).fill('<i>{{text}}</i>');
   assert.deepEqual(await save(), { ...payload, template: '<i>{{text}}</i>' });
 });
+
+// ---- review blockers (PER-8 round 2)
+test('R4: scripts, on* attributes and javascript: URLs inside a nested template element are stripped too', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(1));
+  const tpl = '<div class="rep"><template><script>window.pwn=1</script><b onclick="window.pwn=1">x</b><a href="java\tscript:window.pwn=1">y</a><template><i onmouseover="1">z</i></template></template></div>';
+  await p.run({ sync: [{ ...REP, template: tpl }] });
+  await p.frames();
+  const out = await p.ev(`(() => {
+    const c = document.querySelector('.rep template').content;
+    const inner = c.querySelector('template').content;
+    return { scripts: c.querySelectorAll('script').length, on: c.querySelector('b').hasAttribute('onclick'), href: c.querySelector('a').hasAttribute('href'), kept: c.querySelector('b').textContent, deep: inner.querySelector('i').hasAttribute('onmouseover') };
+  })()`);
+  assert.deepEqual(out, { scripts: 0, on: false, href: false, kept: 'x', deep: false });
+});
+
+test('R6: an original the page detached during teardown is unhidden, so it is visible when the page reuses it', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(1));
+  await p.run({ sync: [REP] });
+  await settled(p, 1);
+  await p.page.evaluate(() => { window.held = document.querySelector('#app > li > button'); window.heldLi = window.held.parentElement; window.held.remove(); });
+  await p.frames(2);
+  await p.run({ sync: [] });
+  const out = await p.page.evaluate(() => { window.heldLi.prepend(window.held); return { hid: window.held.hasAttribute('data-pagefork-hidden'), display: getComputedStyle(window.held).display, reps: document.querySelectorAll('[data-pagefork-r]').length }; });
+  assert.deepEqual(out, { hid: false, display: 'inline-block', reps: 0 });
+});
+
+test('R1: a page stripping the replacement marker leaves no duplicate, and teardown removes it', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(1));
+  const rule = { ...REP, template: '<a class="rep">{{text}}</a>' }; // does not match the original selector
+  await p.run({ sync: [rule] });
+  await p.frames(2);
+  await p.page.evaluate(() => document.querySelector('a.rep').removeAttribute('data-pagefork-r'));
+  await p.frames(3);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('a.rep').length), 1);
+  await p.run({ sync: [] });
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('a.rep').length), 0);
+  // and a strip racing a sync: the stripped copy is still swept
+  await p.run({ sync: [rule] });
+  await p.page.evaluate(() => document.querySelector('a.rep').removeAttribute('data-pagefork-r'));
+  await p.run({ sync: [] });
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('a.rep').length), 0);
+});
+
+test('R1: two adjacent originals each get their own reshape insert, in either rule order', { skip }, async (t) => {
+  const p = await iso(t);
+  const rule = (id, selector, position) => ({ id, name: 'sh', selector, level: 'reshape', position, template: '<i class="ins">+</i>' });
+  for (const rules of [[rule('e1', '#a', 'after'), rule('e2', '#b', 'before')], [rule('e2', '#b', 'before'), rule('e1', '#a', 'after')]]) {
+    await p.run({ sync: [] });
+    await p.page.evaluate(() => { document.getElementById('app').innerHTML = '<section id="a"></section><section id="b"></section>'; });
+    assert.equal((await p.run({ sync: rules })).count, 2);
+    await p.frames(3);
+    assert.deepEqual(await p.page.evaluate(() => [...document.getElementById('app').children].map((n) => n.id || n.localName)), ['a', 'i', 'i', 'b'].map((x) => (x === 'a' || x === 'b' ? x : 'i')));
+    assert.equal(await p.page.evaluate(() => document.querySelectorAll('[data-pagefork-i]').length), 2);
+    assert.equal(await p.page.evaluate(() => { const [a, b] = [document.getElementById('a'), document.getElementById('b')]; return a.nextElementSibling.hasAttribute('data-pagefork-i') && b.previousElementSibling.hasAttribute('data-pagefork-i') && a.nextElementSibling !== b.previousElementSibling; }), true);
+  }
+});
+
+test('R5: a reshape variant that inserts a form control can switch to replace on the same element', { skip }, async (t) => {
+  const p = await iso(t);
+  await p.page.evaluate(() => window.render(1));
+  const shape = { id: 'e1', name: 'v', selector: '#app > li', level: 'reshape', position: 'append', template: '<input class="ins">' };
+  const rep = { id: 'e1', name: 'v', selector: '#app > li', level: 'replace', template: '<li class="rep">{{text}}</li>' };
+  assert.equal((await p.run({ sync: [shape] })).skipped, 0);
+  await p.frames(2);
+  assert.equal(await p.page.evaluate(() => document.querySelectorAll('li > input').length), 1);
+  const r = await p.run({ sync: [rep] });
+  assert.deepEqual([r.count, r.skipped], [1, 0]);
+  const out = await p.page.evaluate(() => ({ reps: document.querySelectorAll('li.rep').length, inputs: document.querySelectorAll('input').length }));
+  assert.deepEqual(out, { reps: 1, inputs: 0 }); // same task as the call: no unrelated mutation needed
+  // a form control the page itself owns still blocks replace
+  await p.run({ sync: [] });
+  await p.page.evaluate(() => { document.querySelector('#app > li').append(document.createElement('input')); });
+  assert.equal((await p.run({ sync: [rep] })).skipped, 1);
+});

@@ -13,7 +13,7 @@ export function pageforkComponents(msg) {
   const KEY = 'data-pagefork-k'; // render key: what the node was rendered from
   const HID = 'data-pagefork-hidden'; // on hidden originals; value: the inline display it had before
   const RT = 'data-pagefork-rt'; // on <html>: generation of the newest runtime world
-  const OURS = `[${REP}],[${INS}]`;
+  const OURS = `[${REP}],[${INS}],[${KEY}]`; // KEY outlives a page stripping the root marker, so a stripped node is still ours
   const FORM = 'input,select,textarea,[contenteditable]';
   const URL_ATTRS = ['href', 'src', 'action', 'formaction', 'xlink:href', 'data'];
 
@@ -37,11 +37,16 @@ export function pageforkComponents(msg) {
   // A form control must not be replaced: a re-render would lose what the user typed. Form-associated custom elements
   // cannot be told from plain ones by the registry in an isolated world (customElements is null there), but only
   // they match :enabled/:disabled; an undefined hyphenated element may still upgrade into one, so it counts too.
+  // Our own inserts (a reshape append puts them inside the original) are not the page's form controls.
+  const inner = (el, sel) => {
+    for (const n of el.querySelectorAll(sel)) if (!n.closest(OURS)) return true;
+    return false;
+  };
   const isForm = (el) => {
-    if (el.matches(FORM) || el.querySelector(`${FORM},:not(:defined)`) || el.matches(':not(:defined)')) return true;
+    if (el.matches(FORM) || inner(el, `${FORM},:not(:defined)`) || el.matches(':not(:defined)')) return true;
     const hyphen = (n) => n.localName.includes('-') && n.matches(':enabled,:disabled');
     if (hyphen(el)) return true;
-    for (const d of el.querySelectorAll('*')) if (hyphen(d)) return true;
+    for (const d of el.querySelectorAll('*')) if (!d.closest(OURS) && hyphen(d)) return true;
     return false;
   };
 
@@ -61,7 +66,7 @@ export function pageforkComponents(msg) {
     return { count: found.length, forms };
   }
 
-  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0 });
+  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set() });
   S.gen = performance.timeOrigin + performance.now();
   const stamp = () => document.documentElement?.setAttribute(RT, String(S.gen));
 
@@ -120,8 +125,9 @@ export function pageforkComponents(msg) {
       return false;
     }
   };
+  // root is an element or a template's content fragment; querySelectorAll skips template content, so it is walked too.
   const sanitize = (root) => {
-    for (const n of [root, ...root.querySelectorAll('*')]) {
+    for (const n of root.nodeType === 1 ? [root, ...root.querySelectorAll('*')] : root.querySelectorAll('*')) {
       if (n.localName === 'script') {
         n.remove();
         continue;
@@ -130,6 +136,7 @@ export function pageforkComponents(msg) {
         const name = a.name.toLowerCase();
         if (name.startsWith('on') || name === 'srcdoc' || (URL_ATTRS.includes(name) && isJsUrl(a.value))) n.removeAttribute(a.name);
       }
+      if (n.localName === 'template') sanitize(n.content);
     }
   };
   const fill = (str, el, src) => str.replace(/\{\{(text|attr:[^}]+)\}\}/g, (_, k) => (k === 'text' ? src.textContent.trim() : (el.getAttribute(k.slice(5)) ?? '')));
@@ -166,6 +173,7 @@ export function pageforkComponents(msg) {
   const insert = (el, pos, node) => (pos === 'before' ? el.before(node) : pos === 'prepend' ? el.prepend(node) : pos === 'append' ? el.append(node) : el.after(node));
   const isHidden = (el) => el.style.getPropertyValue('display') === 'none' && el.style.getPropertyPriority('display') === 'important';
   const hideEl = (el) => {
+    S.hid.add(el);
     if (!el.hasAttribute(HID)) {
       const v = el.style.getPropertyValue('display');
       const p = el.style.getPropertyPriority('display');
@@ -225,11 +233,15 @@ export function pageforkComponents(msg) {
       const key = keyOf(el, r, r.t);
       const pos = r.level === 'replace' ? 'after' : r.position;
       const at = place(el, pos);
-      const mine = at && (at.getAttribute(REP) ?? at.getAttribute(INS)) === r.name;
+      // A neighbour is this original's own node if we rendered it for it, or if we rendered it for an original that has
+      // left the page (a re-render): two adjacent originals never share one insert.
+      const owner = at && S.by.get(at);
+      const mine = at && at.hasAttribute(KEY) && (at.getAttribute(REP) ?? at.getAttribute(INS) ?? r.name) === r.name && (owner === el || !owner?.isConnected); // a page-stripped root marker leaves the node ours
       if (mine && at.getAttribute(KEY) === key && at.hasAttribute(r.level === 'replace' ? REP : INS)) kept.add(at);
       else {
         const node = render(el, r, r.t);
         node.setAttribute(KEY, key);
+        S.by.set(node, el);
         const focused = mine && at.contains(document.activeElement);
         if (mine) at.replaceWith(node);
         else insert(el, pos, node);
@@ -243,10 +255,17 @@ export function pageforkComponents(msg) {
     }
     for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) n.remove();
     for (const el of document.querySelectorAll(`[${HID}]`)) if (!hidden.has(el)) unhideEl(el);
+    // An original the page detached is out of the document sweep above but stays ours to unhide when it comes back.
+    for (const el of S.hid) {
+      if (hidden.has(el)) continue;
+      if (el.hasAttribute(HID)) unhideEl(el);
+      S.hid.delete(el);
+    }
     // Our own writes are dropped here. A record that is anything else was made by the page while we wrote (a custom
     // element reacting to the mark, say) and needs another pass; so does a mark the page stripped in that same task.
     const ours = (r) => {
       const t = r.target;
+      if (r.type === 'attributes' && (r.attributeName === REP || r.attributeName === INS)) return kept.has(t) && (t.hasAttribute(REP) || t.hasAttribute(INS));
       if ((t.nodeType === 3 ? t.parentNode : t)?.closest?.(OURS)) return true;
       if (r.type === 'childList') return [...r.addedNodes, ...r.removedNodes].every((n) => n.nodeType === 1 && (n.hasAttribute(REP) || n.hasAttribute(INS)));
       if (r.type !== 'attributes') return false;
