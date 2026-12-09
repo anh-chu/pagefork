@@ -20,7 +20,7 @@ async function post(tool, args) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ tool, args }),
-    signal: AbortSignal.timeout(2 * timeoutMs + 5000), // the daemon times tab lookup and command separately
+    signal: AbortSignal.timeout(tool === 'export_design_system' ? 600000 : 2 * timeoutMs + 5000), // the daemon times tab lookup and command separately; an export captures every component
   });
   return res.json();
 }

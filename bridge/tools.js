@@ -62,6 +62,29 @@ export const TOOLS = [
     },
   },
   {
+    name: 'set_tokens',
+    description:
+      'Design tokens: set CSS custom properties on <html>, e.g. {"--brand": "#0af"}, so component css can use var(--brand). Applies live with no debugger. ' +
+      'Names are -- then 1-60 letters, digits, - or _. Values are non-empty and must not contain ; { } < a line break, a backslash or a comment, nor unbalanced ( ) [ ] or an unclosed string; a bad one is an error and nothing is stored. ' +
+      'A saved call is gated on html[data-pagefork-sets~="<set>"], so the tokens apply exactly while the set is on (a set name with whitespace is not gated; it still comes and goes with the set). Every declaration carries !important so a page\'s own :root{--x} cannot win. ' +
+      'Several tokens edits in a set merge; the later one wins per name. An unsaved call does not override a name saved in a set that is on. The tokens go to export_design_system.',
+    shape: { tab, tokens: z.record(z.string(), z.string()).describe('{"--name": "value"}'), persist, pattern, set, note },
+  },
+  {
+    name: 'export_design_system',
+    description:
+      'Write a handoff folder for a coding agent from one set: README.md (instructions), tokens.json (W3C design tokens), and components/<name>/ with spec.md, original.html, new.html, new.css, before.png and after.png for every component edit in the set. ' +
+      'Samples come from the capture tab (tab, default the active tab); a component not on that page gets no samples and says so. The page is left as found; nothing is stored. The same data gives byte-identical text files. ' +
+      'dir must be empty or absent unless overwrite is true; overwrite replaces only the files this tool writes and deletes nothing. Needs the extension connected; the pngs show Chrome\'s debugger infobar briefly.',
+    shape: {
+      set: z.string().min(1).max(40),
+      dir: z.string().min(1).describe('folder to write on the bridge machine (made if absent)'),
+      tab: tab.optional().describe('tab to capture samples from; default the active tab'),
+      overwrite: z.boolean().default(false),
+      persist: persistNoop,
+    },
+  },
+  {
     name: 'detect_components',
     description:
       'Group the visible elements of the page into likely components by structural fingerprint (tag, role, child tag shape, key computed styles; never class names or text), with no debugger. ' +

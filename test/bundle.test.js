@@ -81,7 +81,7 @@ test('a bundle with a component edit round-trips with the payload intact; an old
   const [e] = await b.list();
   assert.deepEqual([e.kind, e.payload, e.note], ['component', COMPONENT, 'buttons']);
   const old = { format: 'live-edit-bridge/sets', version: 1, exportedAt: 'x', sets: [{ name: 'Old', edits: [{ pattern: P, kind: 'css', payload: { css: 'a{}' } }] }] };
-  assert.deepEqual((await b.importSets(JSON.stringify(old)))[0].kinds, { css: 1, html: 0, js: 0, component: 0 });
+  assert.deepEqual((await b.importSets(JSON.stringify(old)))[0].kinds, { css: 1, html: 0, js: 0, component: 0, tokens: 0 });
 });
 
 test('checkPayload: component needs a plain name, a selector, level restyle and css; html checks are unchanged', () => {
@@ -145,4 +145,18 @@ test('checkPayload: a component needs exactly one of match.selector or match.fin
   assert.equal(checkPayload('component', { ...base, match: {} }), both);
   assert.match(checkPayload('component', { ...base, match: { fingerprint: 'f'.repeat(10001) } }), /fingerprint/);
   assert.equal(componentConfig({ ...base, match: { fingerprint: 'f' } }).fingerprint, 'f');
+});
+
+test('a tokens edit round-trips through export and import; a bad token is refused naming the set', async () => {
+  const tokens = { '--brand': '#0af', '--gap': '8px' };
+  const a = createEditStore(mem());
+  await a.add({ pattern: P, kind: 'tokens', payload: { tokens }, set: 'T' });
+  const text = JSON.stringify(await a.exportSets(['T']));
+  const b = createEditStore(mem());
+  const [plan] = await b.importSets(text);
+  assert.equal(plan.kinds.tokens, 1);
+  assert.deepEqual((await b.list())[0].payload, { tokens });
+  const bad = JSON.parse(text);
+  bad.sets[0].edits[0].payload.tokens = { '--a': 'x;y' };
+  assert.throws(() => parseBundle(JSON.stringify(bad)), /Set "T": token --a/);
 });

@@ -1,5 +1,5 @@
 import { delayFor, nextAttempt } from './lib/backoff.js';
-import { createEditStore } from './edits.js';
+import { createEditStore, KINDS } from './edits.js';
 import { createSessions } from './cdp.js';
 import { createCommands } from './commands.js';
 import { pageforkComponents } from './components.js';
@@ -35,6 +35,7 @@ const tabs = {
       chrome.tabs.reload(tabId);
     });
   },
+  active: async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0],
   matching: async (pattern) => (await chrome.tabs.query({})).filter((t) => urlMatches(pattern, t.url ?? '')),
 };
 const css = {
@@ -206,7 +207,7 @@ chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {
   if (!origins.length) return;
   for (const t of await chrome.tabs.query({})) {
     if (!(await access.has(t.url ?? ''))) continue;
-    if ((await store.matching(t.url, ['css', 'html', 'js', 'component'])).length) chrome.tabs.reload(t.id);
+    if ((await store.matching(t.url, KINDS)).length) chrome.tabs.reload(t.id);
   }
 });
 // First install: open settings, where the bridge address, token and site access are set up.

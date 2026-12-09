@@ -1216,3 +1216,199 @@ test('panel re-review 3: a component saved live while the page loads comes back 
   await c.onDomReady(1, P, 'd1');
   assert.deepEqual(inserts(log), [], 'replay does not insert it a second time');
 });
+
+// ---- design tokens
+const T = (tokens) => ({ tokens });
+const sheetsOf = (log, kind) => log.filter((l) => l[0] === kind).map((l) => [l[1], l[2]]);
+const TP = 'https://a.com/p';
+
+test('set_tokens: a bad name or value is rejected before anything is inserted or stored', async () => {
+  const { c, log, store } = rig();
+  for (const tokens of [{ 'bad': 'x' }, { '--a': 'x;y' }, { '--a': '' }, {}]) {
+    await assert.rejects(c.commands.set_tokens({ tabId: 1, tokens, persist: true, pattern: TP, url: TP }), /Invalid tokens/);
+  }
+  assert.equal(log.filter((l) => l[0] === 'insert').length, 0);
+  assert.deepEqual(await store.list(), []);
+});
+
+test('set_tokens unsaved: one plain html sheet, then the badge; nothing stored', async () => {
+  const { c, log, store } = rig();
+  assert.deepEqual(await c.commands.set_tokens({ tabId: 1, tokens: { '--a': 'red' }, persist: false }), {});
+  assert.deepEqual(log.filter((l) => l[0] === 'insert' || l[0] === 'touch'), [['insert', 1, 'html{--a:red !important}'], ['touch', 1]]);
+  assert.deepEqual(await store.list(), []);
+});
+
+test('set_tokens persisted: inserted text equals the stored edit\'s css (default set too); remove_edit removes that text from every matching tab', async () => {
+  const { c, log, store, openTabs } = rig();
+  openTabs.push({ id: 3, url: TP });
+  const r = await c.commands.set_tokens({ tabId: 1, tokens: { '--a': 'red' }, persist: true, pattern: TP, url: TP });
+  assert.deepEqual(r, { editId: 'e1', pattern: TP, set: 'default' });
+  const text = 'html[data-pagefork-sets~="default"]{--a:red !important}';
+  assert.ok(sheetsOf(log, 'insert').every(([, t]) => t === text));
+  assert.deepEqual((await store.list()).map((e) => [e.kind, e.payload]), [['tokens', T({ '--a': 'red' })]]);
+  log.length = 0;
+  await c.commands.remove_edit({ id: 'e1' });
+  assert.deepEqual(sheetsOf(log, 'remove').sort(), [[1, text], [3, text]]);
+});
+
+test('set_tokens persisted into an enabled set reaches every other open tab the pattern covers', async () => {
+  const { c, log, store, openTabs } = rig();
+  openTabs.push({ id: 3, url: TP });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--z': '1px' }), set: 'brand' }); // the set exists and is on
+  log.length = 0;
+  await c.commands.set_tokens({ tabId: 1, tokens: { '--brand': 'blue' }, persist: true, pattern: TP, url: TP, set: 'brand' });
+  const text = 'html[data-pagefork-sets~="brand"]{--brand:blue !important}';
+  for (const id of [1, 3]) assert.equal(sheetsOf(log, 'insert').filter(([t, x]) => t === id && x === text).length >= 1, true, `tab ${id}`);
+  assert.equal(sheetsOf(log, 'insert').some(([t]) => t === 2), false);
+});
+
+test('set_tokens with a pattern that does not cover the tab: saved, nothing inserted', async () => {
+  const { c, log, store } = rig();
+  const r = await c.commands.set_tokens({ tabId: 1, tokens: { '--a': 'red' }, persist: true, pattern: 'https://a.com/other', url: TP, set: 'fresh' });
+  assert.equal(r.applied, false);
+  assert.equal(log.filter((l) => l[0] === 'insert').length, 0);
+  assert.equal((await store.list()).length, 1);
+});
+
+test('tokens follow sets across every open tab: off removes and restamps, on reinserts in seq order, delete_set and clear_edits remove', async () => {
+  const { c, log, store, stamps, openTabs } = rig();
+  openTabs.push({ id: 3, url: TP });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'red' }), set: 'S' });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'blue' }), set: 'S' });
+  const t1 = 'html[data-pagefork-sets~="S"]{--a:red !important}';
+  const t2 = 'html[data-pagefork-sets~="S"]{--a:blue !important}';
+  await c.commands.use_set({ tabId: 1, url: TP, set: 'S', on: false });
+  assert.deepEqual(sheetsOf(log, 'remove').sort(), [[1, t1], [1, t2], [3, t1], [3, t2]].sort());
+  assert.deepEqual(stamps.slice(-2).map((s) => s[0]).sort(), [1, 3]);
+  log.length = 0;
+  await c.commands.use_set({ tabId: 1, url: TP, set: 'S', on: true });
+  for (const id of [1, 3]) assert.deepEqual(sheetsOf(log, 'insert').filter(([t]) => t === id).map(([, x]) => x).slice(-2), [t1, t2]);
+  log.length = 0;
+  await c.commands.delete_set({ name: 'S', tabId: 1, url: TP });
+  assert.deepEqual(sheetsOf(log, 'remove').sort(), [[1, t1], [1, t2], [3, t1], [3, t2]].sort());
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'red' }), set: 'S' });
+  log.length = 0;
+  await c.commands.clear_edits({ pattern: '*' });
+  assert.deepEqual(sheetsOf(log, 'remove').sort(), [[1, t1], [3, t1]]);
+});
+
+test('retoken: saving e1 changed leaves e1-new then e2 on the tab, so e2 still wins, as after a reload', async () => {
+  const { c, log, store } = rig();
+  const e1 = await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'red' }), set: 'S' });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'blue' }), set: 'S' });
+  log.length = 0;
+  await c.commands.save_set({ name: 'S', edits: [{ id: e1.id, kind: 'tokens', pattern: TP, note: '', payload: T({ '--a': 'green' }) }, { id: 'e2', kind: 'tokens', pattern: TP, note: '', payload: T({ '--a': 'blue' }) }], seen: ['e1', 'e2'] });
+  const ins = sheetsOf(log, 'insert').map(([, t]) => t);
+  assert.deepEqual(ins.slice(-2), ['html[data-pagefork-sets~="S"]{--a:green !important}', 'html[data-pagefork-sets~="S"]{--a:blue !important}']);
+});
+
+test('retoken: saving a new tokens edit into a switched-off set brings the older ones back before it', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'red' }), set: 'S' });
+  await c.commands.use_set({ tabId: 1, url: TP, set: 'S', on: false });
+  log.length = 0;
+  await c.commands.set_tokens({ tabId: 1, tokens: { '--b': '1px' }, persist: true, pattern: TP, url: TP, set: 'S' });
+  const ins = sheetsOf(log, 'insert').map(([, t]) => t);
+  assert.deepEqual(ins.slice(-2), ['html[data-pagefork-sets~="S"]{--a:red !important}', 'html[data-pagefork-sets~="S"]{--b:1px !important}']);
+});
+
+test('replay: onCommitted inserts tokens sheets in the leading css run, same text as set_tokens', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': 'red' }), set: 'S' });
+  await store.add({ pattern: TP, kind: 'css', payload: { css: 'x{}' }, set: 'S' });
+  log.length = 0;
+  await c.onCommitted(1, TP, 'd');
+  assert.deepEqual(sheetsOf(log, 'insert').map(([, t]) => t), ['html[data-pagefork-sets~="S"]{--a:red !important}', 'x{}']);
+});
+
+// ---- capture_component and the export reads
+function capRig({ runtime, sessions, access = allowAll, sets = {}, url = TP } = {}) {
+  const store = createEditStore(memStorage({ sets }));
+  const log = [];
+  const c = createCommands({
+    store,
+    marks: { touch: async () => void log.push(['touch']), refresh: async () => {}, live: async () => 0 },
+    page: { stamp: async () => void log.push(['stamp']) },
+    access,
+    tabs: { list: async () => [], url: async () => { if (url === null) throw new Error('No tab with id 1'); return url; }, reload: async () => {}, wake: async () => {}, matching: async () => [], active: async () => ({ id: 1, url }) },
+    css: { insert: async () => void log.push(['insert']), remove: async () => void log.push(['remove']) },
+    runtime: { run: async (id, msg) => (log.push(['run', msg]), runtime(msg)) },
+    sessions: sessions ?? { send: async () => async (m, p) => (log.push(['cdp', m]), { data: 'PNG' }) },
+    warn: () => {},
+  });
+  return { c, store, log };
+}
+const rt = (over = {}) => (m) => (m.captureAfter ? { count: 2, rect: { x: 1, y: 2, width: 3, height: 4 }, rendered: '<i></i>' } : m.captureBefore ? { rect: { x: 1, y: 2, width: 3, height: 4 }, original: '<b></b>' } : { ok: true, ...over });
+const addComp = (store, set = 'S', pattern = 'https://a.com/*') => store.add({ pattern, kind: 'component', payload: CP(), set });
+const msgs = (log) => log.filter((l) => l[0] === 'run').map((l) => Object.keys(l[1])[0]);
+
+test('capture_component: after, skip, before, then skip:null and captureEnd; the store and sheets are untouched', async () => {
+  const { c, store, log } = capRig({ runtime: rt() });
+  await addComp(store);
+  const before = structuredClone(await store.list());
+  const r = await c.commands.capture_component({ tabId: 1, id: 'e1' });
+  assert.deepEqual([r.present, r.count, r.rendered, r.original, r.after, r.before, r.errors], [true, 2, '<i></i>', '<b></b>', 'PNG', 'PNG', []]);
+  assert.deepEqual(msgs(log), ['captureAfter', 'skip', 'captureBefore', 'skip', 'captureEnd']);
+  assert.equal(log.filter((l) => l[0] === 'run')[3][1].skip, null);
+  assert.deepEqual(await store.list(), before);
+  assert.ok(!log.some((l) => ['insert', 'remove', 'stamp', 'touch'].includes(l[0])));
+});
+
+test('capture_component: a screenshot that throws mid-hold still restores', async () => {
+  let n = 0;
+  const { c, store, log } = capRig({ runtime: rt(), sessions: { send: async () => async () => { if (++n === 2) throw new Error('shot died'); return { data: 'PNG' }; } } });
+  await addComp(store);
+  const r = await c.commands.capture_component({ tabId: 1, id: 'e1' });
+  assert.ok(r.errors.some((e) => /shot died/.test(e)));
+  assert.deepEqual(msgs(log).slice(-2), ['skip', 'captureEnd']);
+  const { c: c2, store: s2, log: l2 } = capRig({ runtime: (m) => { if (m.captureBefore) throw new Error('page gone'); return rt()(m); } });
+  await addComp(s2);
+  assert.ok((await c2.commands.capture_component({ tabId: 1, id: 'e1' })).errors.some((e) => /page gone/.test(e)));
+  assert.deepEqual(msgs(l2).slice(-2), ['skip', 'captureEnd']);
+});
+
+test('capture_component: debugger refused gives html samples, no pngs, and an error entry', async () => {
+  const { c, store } = capRig({ runtime: rt(), sessions: { send: async () => { throw new Error('Another debugger is already attached'); } } });
+  await addComp(store);
+  const r = await c.commands.capture_component({ tabId: 1, id: 'e1' });
+  assert.deepEqual([r.rendered, r.original, r.after, r.before], ['<i></i>', '<b></b>', undefined, undefined]);
+  assert.match(r.errors[0], /debugger: Another debugger is already attached/);
+});
+
+test('capture_component: tab gone, no access, held by the panel, set off, pattern off, zero instances', async () => {
+  const gone = capRig({ runtime: rt(), url: null });
+  await addComp(gone.store);
+  await assert.rejects(gone.c.commands.capture_component({ tabId: 1, id: 'e1' }), /No tab/);
+  const noAccess = capRig({ runtime: rt(), access: { has: async () => false } });
+  await addComp(noAccess.store);
+  await assert.rejects(noAccess.c.commands.capture_component({ tabId: 1, id: 'e1' }), /access/i);
+  const heldRig = capRig({ runtime: rt() });
+  await addComp(heldRig.store);
+  await heldRig.c.panel.hold(1, TP, ['e1']);
+  heldRig.log.length = 0;
+  assert.deepEqual(await heldRig.c.commands.capture_component({ tabId: 1, id: 'e1' }), { present: false, held: true });
+  assert.deepEqual(heldRig.log.filter((l) => l[0] === 'run' && 'skip' in l[1]), []);
+  const off = capRig({ runtime: rt(), sets: { S: { enabled: false } } });
+  await addComp(off.store);
+  assert.deepEqual(await off.c.commands.capture_component({ tabId: 1, id: 'e1' }), { present: false, reason: 'its set is off' });
+  const elsewhere = capRig({ runtime: rt() });
+  await addComp(elsewhere.store, 'S', 'https://other.com/*');
+  assert.match((await elsewhere.c.commands.capture_component({ tabId: 1, id: 'e1' })).reason, /pattern does not cover/);
+  const none = capRig({ runtime: (m) => (m.captureAfter ? { count: 0 } : { ok: true }) });
+  await addComp(none.store);
+  assert.deepEqual(await none.c.commands.capture_component({ tabId: 1, id: 'e1' }), { present: false, count: 0, reason: '0 instances on the captured page' });
+});
+
+test('design_set and active_tab: ordered component and tokens edits; errors for no set or nothing to export', async () => {
+  const { c, store } = capRig({ runtime: rt() });
+  await store.add({ pattern: TP, kind: 'css', payload: { css: 'a{}' }, set: 'cssonly' });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--a': '1' }), set: 'S', note: 'n' });
+  await addComp(store);
+  await store.add({ pattern: TP, kind: 'css', payload: { css: 'a{}' }, set: 'S' });
+  const d = await c.commands.design_set({ set: 'S' });
+  assert.deepEqual(d.edits.map((e) => [e.id, e.kind]), [['e2', 'tokens'], ['e3', 'component']]);
+  assert.equal(d.enabled, true);
+  await assert.rejects(c.commands.design_set({ set: 'cssonly' }), /no component or tokens edits/);
+  await assert.rejects(c.commands.design_set({ set: 'zzz' }), /No set named "zzz"/);
+  assert.deepEqual(await c.commands.active_tab(), { id: 1, url: TP });
+});

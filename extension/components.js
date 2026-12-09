@@ -8,6 +8,9 @@
 // { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] };
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
 // { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
+// { captureAfter: { id } } -> { count, rect, rendered } | { count: 0 } (read only, apart from scrolling the instance into view; the design export's "after");
+// { skip: id | null } holds one rule's marks, inserts and replacements out of the page for at most 10 s (runtime only: sheets, S.saved and fingerprint
+// membership stay as they are), { captureBefore: true } -> { rect, original } | { lost: true } (the held-out original), { captureEnd: true } restores the scroll positions;
 // { sync: [rule] } replaces the saved rules (unsaved live ones stay); { live: rule } adds an unsaved rule.
 // rule = { id, name, selector | fingerprint, level?, template?, position? }. sync and live return { count, skipped }.
 // A fingerprint is built from the tag, the ARIA role, the child tag shape to depth 2 and a few computed styles; never
@@ -262,7 +265,88 @@ export function pageforkComponents(msg) {
     return { count };
   }
 
-  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null, counts: {}, owner: new WeakMap() });
+  // ---- design export captures. State lives on __pageforkCapture, never on __pageforkComponents, which stop() can delete.
+  const clean = (n) => {
+    for (const x of [n, ...n.querySelectorAll('*')]) for (const a of [...x.attributes]) if (a.name === KEY || a.name === RID || a.name === OUT) x.removeAttribute(a.name);
+    return n;
+  };
+  // Cut to 20000 UTF-16 units without splitting a surrogate pair.
+  const cut = (h) => {
+    if (h.length <= 20000) return h;
+    const last = h.charCodeAt(19999);
+    return h.slice(0, last >= 0xd800 && last <= 0xdbff ? 19999 : 20000);
+  };
+  const docRect = (els) => {
+    const rs = els.map((e) => e.getBoundingClientRect());
+    const x = Math.min(...rs.map((r) => r.left));
+    const y = Math.min(...rs.map((r) => r.top));
+    return { x: x + scrollX, y: y + scrollY, width: Math.max(...rs.map((r) => r.right)) - x, height: Math.max(...rs.map((r) => r.bottom)) - y };
+  };
+  // Scroll positions are recorded once, before the first scroll, for the window and every ancestor of the instance.
+  // Visible means inside the window and inside the padding box of every ancestor that clips (overflow other than visible).
+  const clipped = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return true;
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const st = getComputedStyle(a);
+      if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
+      const b = a.getBoundingClientRect();
+      const l = b.left + a.clientLeft;
+      const t = b.top + a.clientTop;
+      if (r.left < l || r.top < t || r.right > l + a.clientWidth || r.bottom > t + a.clientHeight) return true;
+    }
+    return false;
+  };
+  const reveal = (C, els) => {
+    if (!els.some(clipped)) return;
+    if (!C.scroll) {
+      C.scroll = [[null, scrollX, scrollY]];
+      for (let a = els[0].parentElement; a; a = a.parentElement) C.scroll.push([a, a.scrollLeft, a.scrollTop]);
+    }
+    els[0].scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  };
+  if (msg.captureAfter !== undefined) {
+    const G = globalThis.__pageforkComponents;
+    const id = String(msg.captureAfter.id);
+    const count = G?.counts?.[id] ?? 0;
+    if (!count) return { count: 0 };
+    const C = (globalThis.__pageforkCapture ??= { orig: null, scroll: null });
+    const found = ruleInstances(new Set([id]), G.owner);
+    const inst = found.find(shownNow) ?? found[0];
+    if (!inst) return { count: 0 };
+    const orig = inst.hasAttribute(REP) ? inst.previousElementSibling : inst;
+    let node = null;
+    if (inst.hasAttribute(REP)) node = inst;
+    else {
+      const ins = [...document.querySelectorAll(`[${INS}][${RID}="${CSS.escape(id)}"]`)];
+      node = ins.find((n) => G.by.get(n) === orig) ?? ins[0] ?? null;
+    }
+    C.orig = orig;
+    const els = inst.hasAttribute(REP) ? [inst] : node ? [orig, node] : [orig];
+    reveal(C, els);
+    return { count, rect: docRect(els), rendered: node ? clean(node.cloneNode(true)).outerHTML : null };
+  }
+  if (msg.captureBefore !== undefined) {
+    const C = globalThis.__pageforkCapture;
+    const orig = C?.orig;
+    if (!orig?.isConnected) return { lost: true };
+    reveal(C, [orig]);
+    const c = orig.cloneNode(true);
+    for (const n of c.querySelectorAll(`[${REP}],[${INS}]`)) n.remove();
+    for (const x of [c, ...c.querySelectorAll('*')]) {
+      for (const a of [...x.attributes]) if (a.name.startsWith('data-pagefork-')) x.removeAttribute(a.name);
+      if (x.getAttribute('style') === '') x.removeAttribute('style');
+    }
+    return { rect: docRect([orig]), original: cut(c.outerHTML) };
+  }
+  if (msg.captureEnd !== undefined) {
+    const C = globalThis.__pageforkCapture;
+    for (const [el, x, y] of C?.scroll ?? []) (el ?? window).scrollTo({ left: x, top: y, behavior: 'instant' });
+    delete globalThis.__pageforkCapture;
+    return { ok: true };
+  }
+
+  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', skip: null, skipUntil: 0, skipTimer: 0, schedule: null, counts: {}, owner: new WeakMap() });
   S.gen = performance.timeOrigin + performance.now();
   const stamp = () => document.documentElement?.setAttribute(RT, String(S.gen));
 
@@ -273,6 +357,7 @@ export function pageforkComponents(msg) {
   };
   const stop = () => {
     cancel();
+    clearTimeout(S.skipTimer);
     S.observer?.disconnect();
     S.observer = null;
     for (const [type, fn] of S.ls) document.removeEventListener(type, fn, true);
@@ -399,7 +484,12 @@ export function pageforkComponents(msg) {
     if (html && !html.hasAttribute(RT)) stamp();
     const want = new Map();
     let skipped = 0;
-    const rules = [...S.saved, ...S.live];
+    if (S.stash?.length && (S.skip === null || Date.now() >= S.skipUntil)) {
+      for (const { n, parent, next } of S.stash.reverse()) if (parent.isConnected && !n.isConnected) parent.insertBefore(n, next?.parentNode === parent ? next : null);
+      S.stash = null;
+    }
+    // One rule can be held out (the export's Before): runtime only, so S.saved, the sheets and S.fpm stay as they are.
+    const rules = [...S.saved, ...S.live].filter((r) => r.id !== S.skip || Date.now() >= S.skipUntil);
     // Fingerprint rules: elements that matched before stay matched without a read; only new or re-rendered ones are read.
     // ponytail: membership is sticky, so an element whose real style changes (hover, focus, an animation) stays matched
     // until it is replaced, and the page cannot flash a replaced original back. Upgrade path: re-read on class/style mutations.
@@ -493,6 +583,8 @@ export function pageforkComponents(msg) {
     }
     let removed = false;
     for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) {
+      // The held rule's own nodes are set aside whole, not thrown away: they go back in place when the hold ends, state and all.
+      if (S.skip !== null && n.getAttribute(RID) === S.skip && n.parentNode) (S.stash ??= []).push({ n, parent: n.parentNode, next: n.nextSibling });
       n.remove();
       removed = true;
     }
@@ -558,6 +650,12 @@ export function pageforkComponents(msg) {
     orig.click();
   };
 
+  if (msg.skip !== undefined) {
+    clearTimeout(S.skipTimer);
+    S.skip = msg.skip === null ? null : String(msg.skip);
+    S.skipUntil = S.skip === null ? 0 : Date.now() + 10000;
+    if (S.skip !== null) S.skipTimer = setTimeout(schedule, 10050); // a dead worker cannot leave the page held
+  }
   if (msg.sync) S.saved = msg.sync;
   if (msg.live) S.live.push({ id: `live:${(S.n += 1)}`, ...msg.live });
   const fpKey = JSON.stringify([...S.saved, ...S.live].map((r) => [r.id, r.fingerprint ?? null]));

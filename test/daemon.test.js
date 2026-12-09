@@ -296,3 +296,190 @@ test('detect_components forwards minCount and limit and returns the extension\'s
     ext.stop();
   });
 });
+
+// ---- export_design_system
+import os from 'node:os';
+import path from 'node:path';
+
+const DATA = {
+  name: 'brand',
+  overview: 'A calmer button.',
+  enabled: true,
+  edits: [
+    { id: 'e1', seq: 1, pattern: 'https://a.com/*', kind: 'tokens', payload: { tokens: { '--brand': '#0af' } } },
+    { id: 'e2', seq: 2, pattern: 'https://a.com/*', kind: 'component', payload: { name: 'Card', match: { selector: '.card' }, level: 'restyle', css: 'a{color:var(--brand)}' } },
+    { id: 'e3', seq: 3, pattern: 'https://b.com/*', kind: 'component', payload: { name: 'card', match: { selector: '.c' }, level: 'restyle', css: 'b{}' } },
+  ],
+};
+const PNG = Buffer.from('fake-png').toString('base64');
+function exporter(over = {}) {
+  const calls = [];
+  const handler = (cmd, args) => {
+    calls.push([cmd, args]);
+    if (over[cmd]) return over[cmd](args);
+    if (cmd === 'design_set') return DATA;
+    if (cmd === 'list_tabs') return [{ id: 7, url: 'https://a.com/p', title: 't' }];
+    if (cmd === 'active_tab') return { id: 7, url: 'https://a.com/p' };
+    if (cmd === 'capture_component') return args.id === 'e2' ? { present: true, count: 2, rendered: null, original: '<div class="card"></div>', before: PNG, after: PNG, errors: [] } : { present: false, count: 0, reason: 'its pattern does not cover the captured page' };
+    return {};
+  };
+  return { calls, handler };
+}
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'leb-exp-'));
+const tree = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((f) => [f, fs.statSync(path.join(dir, f)).isFile() ? fs.readFileSync(path.join(dir, f)).toString('base64') : null]);
+
+async function withExporter(over, fn, opts = {}) {
+  await withDaemon(opts, async (d) => {
+    const x = exporter(over);
+    const ext = fakeExtension({ port: d.port, handler: x.handler });
+    await ext.ready;
+    try {
+      await fn(d, x);
+    } finally {
+      ext.stop();
+    }
+  });
+}
+
+test('export: twice into two fresh dirs is byte-identical; every component gets a folder; active_tab vs tab', async () => {
+  await withExporter({}, async (d, x) => {
+    const a = tmp();
+    const b = tmp();
+    const r = await d.rpc('export_design_system', { set: 'brand', dir: path.join(a, 'out') });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /2 component\(s\), 1 token\(s\)/);
+    assert.equal((await d.rpc('export_design_system', { set: 'brand', dir: path.join(b, 'out') })).isError, false);
+    assert.deepEqual(tree(path.join(a, 'out')), tree(path.join(b, 'out')));
+    const files = tree(path.join(a, 'out')).map(([f]) => f);
+    assert.ok(['README.md', 'tokens.json', 'components/Card/spec.md', 'components/Card/before.png', 'components/card-2/spec.md', 'components/card-2/new.css'].every((f) => files.includes(f)), files.join());
+    assert.ok(!files.includes('components/card-2/before.png'));
+    assert.ok(x.calls.some(([c]) => c === 'active_tab') && !x.calls.some(([c]) => c === 'list_tabs'));
+    x.calls.length = 0;
+    await d.rpc('export_design_system', { set: 'brand', dir: path.join(a, 'again'), tab: 7 });
+    assert.ok(x.calls.some(([c]) => c === 'list_tabs') && !x.calls.some(([c]) => c === 'active_tab'));
+  });
+});
+
+test('export: a relative dir resolves against the working directory', async () => {
+  await withExporter({}, async (d) => {
+    const rel = path.join('test', 'artifacts', `rel-${process.pid}`);
+    const r = await d.rpc('export_design_system', { set: 'brand', dir: rel });
+    assert.ok(r.text.includes(path.resolve(rel)), r.text);
+    fs.rmSync(rel, { recursive: true });
+  });
+});
+
+test('export refusals write nothing', async () => {
+  await withExporter({ design_set: (a) => (a.set === 'css-only' ? Promise.reject(new Error('Set "css-only" has no component or tokens edits')) : a.set === 'nope' ? Promise.reject(new Error('No set named "nope"')) : DATA) }, async (d) => {
+    const full = tmp();
+    fs.writeFileSync(path.join(full, 'keep.txt'), 'k');
+    assert.match((await d.rpc('export_design_system', { set: 'brand', dir: full })).text, /not empty; pass overwrite/);
+    assert.deepEqual(fs.readdirSync(full), ['keep.txt']);
+    for (const [set, re] of [['css-only', /no component or tokens edits/], ['nope', /No set named/]]) {
+      const dir = path.join(tmp(), 'x');
+      const r = await d.rpc('export_design_system', { set, dir });
+      assert.match(r.text, re);
+      assert.equal(fs.existsSync(dir), false);
+    }
+    // overwrite: a symlinked components dir, and a folder where a file goes
+    const outside = tmp();
+    const s1 = tmp();
+    fs.symlinkSync(outside, path.join(s1, 'components'));
+    assert.match((await d.rpc('export_design_system', { set: 'brand', dir: s1, overwrite: true })).text, /symbolic link/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    const s2 = tmp();
+    fs.mkdirSync(path.join(s2, 'components', 'Card', 'spec.md'), { recursive: true });
+    assert.match((await d.rpc('export_design_system', { set: 'brand', dir: s2, overwrite: true })).text, /folder where a file is needed/);
+    assert.equal(fs.existsSync(path.join(s2, 'README.md')), false);
+  });
+  await withDaemon({}, async (d) => {
+    const dir = path.join(tmp(), 'x');
+    assert.match((await d.rpc('export_design_system', { set: 'brand', dir })).text, /Extension not connected/);
+    assert.equal(fs.existsSync(dir), false);
+  });
+});
+
+test('export with overwrite replaces our files and deletes nothing else', async () => {
+  await withExporter({}, async (d) => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, 'components', 'Old'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'components', 'Old', 'before.png'), 'stale');
+    fs.writeFileSync(path.join(dir, 'keep.txt'), 'k');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'old');
+    assert.equal((await d.rpc('export_design_system', { set: 'brand', dir, overwrite: true })).isError, false);
+    assert.equal(fs.readFileSync(path.join(dir, 'components', 'Old', 'before.png'), 'utf8'), 'stale');
+    assert.equal(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8'), 'k');
+    assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /Design system: brand/);
+  });
+});
+
+test('export with overwrite never writes through a hard link to a file outside the export', async () => {
+  const tokensOnly = { ...DATA, edits: [DATA.edits[0]] };
+  await withExporter({ design_set: () => tokensOnly }, async (d) => {
+    const dir = path.join(tmp(), 'export');
+    fs.mkdirSync(dir);
+    const sibling = path.join(path.dirname(dir), 'sibling.txt');
+    fs.writeFileSync(sibling, 'keep');
+    fs.linkSync(sibling, path.join(dir, 'README.md'));
+    const r = await d.rpc('export_design_system', { set: 'brand', dir, overwrite: true });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep');
+    assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /Design system: brand/);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'tokens.json']); // no temp file left behind
+  });
+});
+
+test('export with overwrite is not blocked by an unrelated file named like the old staging file, and leaves it alone', async () => {
+  const tokensOnly = { ...DATA, edits: [DATA.edits[0]] };
+  await withExporter({ design_set: () => tokensOnly }, async (d) => {
+    const dir = path.join(tmp(), 'export');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'old');
+    fs.writeFileSync(path.join(dir, 'README.md.pagefork-tmp'), 'mine');
+    const r = await d.rpc('export_design_system', { set: 'brand', dir, overwrite: true });
+    assert.equal(r.isError, false, r.text);
+    assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /Design system: brand/);
+    assert.equal(fs.readFileSync(path.join(dir, 'README.md.pagefork-tmp'), 'utf8'), 'mine');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'README.md.pagefork-tmp', 'tokens.json']);
+  });
+});
+
+test('export: capture failures still write the text files, name the failure, and go on to the next component', async () => {
+  const cases = {
+    'active_tab throws': { over: { active_tab: () => Promise.reject(new Error('No active tab')) }, re: /No active tab/ },
+    'no access': { over: { capture_component: () => Promise.reject(new Error('Cannot access contents of the page')) }, re: /Cannot access contents of the page/ },
+    'debugger busy': { over: { capture_component: () => Promise.reject(new Error('Another debugger is already attached')) }, re: /Another debugger is already attached/ },
+    'no reply': { over: { capture_component: () => NO_REPLY }, re: /timed out/, opts: { captureMs: 150 } },
+  };
+  for (const [label, c] of Object.entries(cases)) {
+    await withExporter(c.over, async (d, x) => {
+      const dir = path.join(tmp(), 'out');
+      const r = await d.rpc('export_design_system', { set: 'brand', dir });
+      assert.equal(r.isError, false, label);
+      assert.match(r.text, c.re, label);
+      assert.match(r.text, /Capture problem/, label);
+      assert.match(fs.readFileSync(path.join(dir, 'components', 'Card', 'spec.md'), 'utf8'), c.re, label);
+      assert.ok(fs.existsSync(path.join(dir, 'tokens.json')), label);
+      if (label !== 'active_tab throws') assert.equal(x.calls.filter(([cmd]) => cmd === 'capture_component').length, 2, label);
+    }, c.opts);
+  }
+});
+
+test('export: components past the capture budget get the budget note and the tool returns', async () => {
+  const edits = Array.from({ length: 30 }, (_, i) => ({ id: `e${i + 1}`, seq: i + 1, pattern: 'https://a.com/*', kind: 'component', payload: { name: `c${i}`, match: { selector: '.x' }, level: 'restyle', css: 'a{}' } }));
+  await withExporter({ design_set: () => ({ ...DATA, edits }), capture_component: async () => (await sleep(30), { present: false, count: 0, reason: 'x' }) }, async (d) => {
+    const dir = path.join(tmp(), 'out');
+    const r = await d.rpc('export_design_system', { set: 'brand', dir });
+    assert.equal(r.isError, false);
+    assert.match(fs.readFileSync(path.join(dir, 'components', 'c29', 'spec.md'), 'utf8'), /capture budget ran out/);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, 'components', 'c0', 'spec.md'), 'utf8'), /budget/);
+  }, { captureBudgetMs: 300 });
+});
+
+test('set_tokens reaches the extension with the persisted fields', async () => {
+  await withExporter({ list_tabs: () => [{ id: 7, url: 'https://a.com/p', title: 't' }], set_tokens: () => ({ editId: 'e1', pattern: 'https://a.com/p', set: 'brand' }) }, async (d, x) => {
+    const r = await d.rpc('set_tokens', { tab: 7, tokens: { '--a': 'red' }, persist: true, set: 'brand' });
+    assert.match(r.text, /Set 1 token\(s\)\. OK, persisted as e1/);
+    assert.deepEqual(x.calls.find(([c]) => c === 'set_tokens')[1], { tabId: 7, tokens: { '--a': 'red' }, persist: true, pattern: 'https://a.com/p', url: 'https://a.com/p', set: 'brand' });
+  });
+});

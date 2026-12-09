@@ -30,3 +30,9 @@ test('describeEdit: a fingerprint component says so and shows the start of the f
   const b = describeEdit({ kind: 'component', payload: { ...base, level: 'restyle', variants: { c: { level: 'replace', template: '<b/>' } }, variant: 'c' } });
   assert.match(b, /^Component btn: replace, variant c \(fingerprint button\|\|span,/);
 });
+
+test('describeEdit: tokens name their tokens, and the note still wins', () => {
+  const e = { kind: 'tokens', payload: { tokens: { '--a': '1', '--b': '2' } } };
+  assert.equal(describeEdit(e), 'Tokens --a, --b');
+  assert.equal(describeEdit({ ...e, note: 'Brand colors' }), 'Brand colors');
+});

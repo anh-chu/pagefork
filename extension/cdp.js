@@ -130,3 +130,9 @@ export async function screenshot(send, { fullPage = false } = {}) {
   }
   return (await send('Page.captureScreenshot', params)).data;
 }
+
+// One element's box (document coordinates, css px) as a PNG, base64. Capped so a huge element stays bounded.
+export async function clipShot(send, r) {
+  const params = { format: 'png', captureBeyondViewport: false, clip: { x: r.x, y: r.y, width: Math.min(r.width, 4000), height: Math.min(r.height, 4000), scale: 1 } };
+  return (await send('Page.captureScreenshot', params)).data;
+}
