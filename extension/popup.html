@@ -1,49 +1,51 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Pagefork</title>
+<link rel="stylesheet" href="ui.css">
 <style>
-  :root { color-scheme: light dark; --fg: #1f2328; --muted: #656d76; --line: #d0d7de; --chip: #f2f4f7; --on: #ff2d75; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #e6edf3; --muted: #8d96a0; --line: #30363d; --chip: #21262d; } }
-  body { width: 320px; margin: 0; padding: 14px 16px 12px; font: 13px/1.45 system-ui, sans-serif; color: var(--fg); }
-  header { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot.on { background: #2ea043; }
-  #page { color: var(--muted); font-size: 12px; margin: 2px 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+  body { width: 320px; }
+  header { display: flex; align-items: center; gap: 8px; padding: 14px 16px 0; font-weight: 600; letter-spacing: -0.01em; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); }
+  .dot.on { background: #22a559; box-shadow: 0 0 0 3px rgba(34, 165, 89, .15); }
+  #page { padding: 2px 16px 12px; color: var(--fg-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { padding: 0 8px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 8px; }
   .row b { font-weight: 600; }
-  .switch { position: relative; width: 36px; height: 20px; border-radius: 10px; border: 0; background: var(--line); cursor: pointer; padding: 0; }
-  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
-  .switch[aria-checked="true"] { background: var(--on); }
-  .switch[aria-checked="true"]::after { left: 18px; }
-  .set { padding: 8px 0; border-top: 1px solid var(--line); }
+  #sets { display: flex; flex-direction: column; gap: 6px; }
+  .set { padding: 10px 8px; border-radius: var(--radius); background: var(--bg-2); }
   .set .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .set .name { font-weight: 600; }
-  .set.off .name, .set.off p { color: var(--muted); }
-  .set p { margin: 4px 0 0; white-space: pre-wrap; }
-  .set summary { margin-top: 4px; color: var(--muted); cursor: pointer; font-size: 12px; }
-  .set ul { margin: 4px 0 0; padding: 0; list-style: none; }
-  .set li { display: flex; gap: 8px; padding: 2px 0; }
-  .kind { flex: none; font: 600 10px/16px ui-monospace, monospace; text-transform: uppercase; background: var(--chip); border-radius: 4px; padding: 0 5px; height: 16px; }
-  .muted { color: var(--muted); }
-  #live { margin: 6px 0 0; }
-  #panelRow { margin-top: 10px; }
-  footer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; }
-  a { color: var(--muted); }
-  #error { color: #cf222e; }
-  #access { padding: 8px 0 4px; border-top: 1px solid var(--line); }
-  #access p { margin: 0 0 10px; }
-  #access .buttons { display: flex; gap: 8px; }
-  .btn { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; background: transparent; color: var(--fg); }
-  .btn.primary { background: var(--on); border-color: var(--on); color: #fff; font-weight: 600; }
-  button.link { border: 0; background: none; padding: 0; font: inherit; color: var(--muted); text-decoration: underline; cursor: pointer; }
+  .set .name { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .set.off .name, .set.off p { color: var(--fg-3); }
+  .set p { margin: 4px 0 0; color: var(--fg-2); white-space: pre-wrap; }
+  .set summary { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--fg-3); font-size: 12px; cursor: pointer; list-style: none; }
+  .set summary::-webkit-details-marker { display: none; }
+  .set summary .count { margin-right: auto; }
+  .set summary button.link { font-size: 12px; }
+  .set ul { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+  .set li { display: flex; gap: 8px; min-width: 0; font-size: 12px; color: var(--fg-2); }
+  .set li > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .kind { flex: none; font: 600 10px/16px var(--mono); text-transform: uppercase; color: var(--fg-2); background: var(--bg-3); border-radius: 4px; padding: 0 5px; height: 16px; }
+  .muted { color: var(--fg-3); }
+  #empty { padding: 4px 16px 8px; }
+  #live { padding: 6px 8px 0; font-size: 12px; }
+  #access { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 16px 4px; text-align: center; }
+  #access p { margin: 0; color: var(--fg-2); }
+  #access .buttons { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+  #panelRow { padding: 10px 16px 0; }
+  #openPanel { width: 100%; }
+  footer { display: flex; align-items: center; justify-content: space-between; height: 28px; margin: 12px 0 4px; padding: 0 16px; border-top: 1px solid var(--line); font-size: 12px; }
   footer .links { display: flex; gap: 12px; }
-  button.link.danger { color: #cf222e; font-weight: 600; }
+  #status a, #status { color: var(--fg-3); }
+  #error { margin: 8px 16px 0; }
 </style>
 <header><span id="dot" class="dot"></span>Pagefork</header>
 <div id="page"></div>
+<main>
 <div id="access" hidden>
+  <span class="tile" id="accessIcon"></span>
   <p id="accessText"></p>
-  <div class="buttons" id="accessButtons"><button id="allowAll" class="btn primary">Allow on all sites</button><button id="allowSite" class="btn">Only this site</button></div>
+  <div class="buttons" id="accessButtons"><button id="allowAll" class="btn primary block">Allow on all sites</button><button id="allowSite" class="btn block">Only this site</button></div>
 </div>
 <div id="empty" class="muted" hidden>No changes on this page.</div>
 <div id="changes" hidden>
@@ -51,7 +53,8 @@
   <div id="sets"></div>
 </div>
 <div id="live" class="muted" hidden></div>
+</main>
 <div id="error" hidden></div>
-<div id="panelRow"><button id="openPanel" class="link">Open side panel</button></div>
+<div id="panelRow"><button id="openPanel" class="btn block">Open side panel</button></div>
 <footer><span id="status" class="muted"></span><span class="links"><button id="exportAll" class="link" hidden>Export all</button><a href="#" id="import">Import…</a><a href="#" id="settings">Settings</a></span></footer>
 <script type="module" src="popup.js"></script>

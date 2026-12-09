@@ -1,6 +1,7 @@
 import { describeEdit } from './lib/popup-view.js';
 import { downloadBundle } from './lib/download.js';
 import { originPattern } from './lib/access.js';
+import { icon } from './lib/icons.js';
 
 const $ = (id) => document.getElementById(id);
 const editorUrl = (set) => chrome.runtime.getURL(`editor.html?set=${encodeURIComponent(set)}`);
@@ -74,12 +75,12 @@ function render(state) {
       confirmTwice(del, 'Confirm delete', () => deleteSet(s.name));
     };
     const edits = el('details', {}, [
-      el('summary', {}, [`${s.edits.length} edit${s.edits.length === 1 ? '' : 's'} · `, edit, ' · ', exp, ' · ', del]),
+      el('summary', {}, [el('span', { className: 'count', textContent: `${s.edits.length} edit${s.edits.length === 1 ? '' : 's'}` }), edit, exp, del]),
       el('ul', {}, s.edits.map((e) => el('li', {}, [el('span', { className: 'kind', textContent: e.kind }), el('span', { textContent: describeEdit(e) })]))),
     ]);
     return el('div', { className: `set${s.enabled ? '' : ' off'}` }, [
       el('div', { className: 'head' }, [el('span', { className: 'name', textContent: s.name }), sw]),
-      el('p', { textContent: s.overview ?? 'No overview yet.', className: s.overview ? '' : 'muted' }),
+      ...(s.overview ? [el('p', { textContent: s.overview })] : []),
       edits,
     ]);
   }));
@@ -163,6 +164,8 @@ $('settings').onclick = (ev) => {
   chrome.runtime.openOptionsPage();
 };
 // open() needs the click's user gesture: it is called before anything is awaited.
+$('openPanel').prepend(icon('panel'));
+$('accessIcon').append(icon('lock'));
 $('openPanel').onclick = () =>
   chrome.sidePanel.open({ windowId: tab.windowId }).then(
     () => window.close(),
