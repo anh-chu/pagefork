@@ -93,3 +93,19 @@ test('reshape and replace present: new.html is the rendered clone', () => {
   assert.equal(m['components/r/new.html'], '<i data-pagefork-r="r"></i>\n');
   assert.match(m['components/r/spec.md'], /Instances on the captured page: 1/);
 });
+
+test('a token named --__proto__ survives the merge and is written to tokens.json', () => {
+  const data = { name: 's', enabled: true, edits: [tok('e1', JSON.parse('{"--__proto__":"hotpink","--a":"red"}'))] };
+  const out = JSON.parse(map(buildDesignSystem({ data }))['tokens.json']);
+  assert.deepEqual(Object.keys(out), ['__proto__', 'a']);
+  assert.equal(Object.getOwnPropertyDescriptor(out, '__proto__').value.$value, 'hotpink');
+});
+
+test('type inference keeps the value: quoted commas stay in one family, out-of-range numerals get no number type', () => {
+  assert.deepEqual(tokenEntry('font-family', '"ACME, Inc", serif'), { $value: ['ACME, Inc', 'serif'], $type: 'fontFamily' });
+  assert.deepEqual(tokenEntry('font-family', "'A,B'"), { $value: 'A,B', $type: 'fontFamily' });
+  assert.deepEqual(tokenEntry('font-family', '"Bob\'s, X", Arial'), { $value: ["Bob's, X", 'Arial'], $type: 'fontFamily' });
+  const nines = '9'.repeat(400);
+  for (const [k, v] of [['extreme', nines], ['size', `${nines}px`], ['time', `${nines}ms`], ['w', `-${nines}`]]) assert.deepEqual(tokenEntry(k, v), { $value: v }, k);
+  assert.deepEqual(tokenEntry('weight', '9'.repeat(400)), { $value: '9'.repeat(400) });
+});

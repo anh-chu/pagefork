@@ -1,6 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -244,7 +244,15 @@ export function createDaemon({
     for (const [rel, body] of files) {
       const file = path.join(dir, ...rel.split('/'));
       await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, body);
+      // Write beside it and rename over it: an existing file that is hard-linked elsewhere keeps its other names' bytes.
+      const part = `${file}.pagefork-tmp`;
+      try {
+        await writeFile(part, body, { flag: 'wx' }); // never through something already at that name
+        await rename(part, file);
+      } catch (err) {
+        if (err.code !== 'EEXIST') await rm(part, { force: true });
+        throw err;
+      }
     }
     const tokens = Object.keys(JSON.parse(files.find(([r]) => r === 'tokens.json')[1])).length;
     const comps = data.edits.filter((x) => x.kind === 'component').length;

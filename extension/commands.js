@@ -72,22 +72,23 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       if (kind !== 'js') await marks.touch(a.tabId);
       return {};
     }
+    const othersBefore = await openTabsEdits(a.tabId); // before the save, so the other tabs see the new edit as added
     const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
     // The caller already applied it to this document: replay must not insert it again, and a restore must treat it as on the page.
     if (a.url && urlMatches(e.pattern, a.url)) navs.get(a.tabId)?.done.add(e.id);
     // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
     // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
     const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));
-    if (forTab) await switchSets(a.tabId, a.url, e.set, true, { reload: false, except: e.id });
+    if (forTab) await switchSets(a.tabId, a.url, e.set, true, { reload: false, except: e.id, othersBefore });
     await marks.refresh(a.tabId, a.url);
     return { editId: e.id, pattern: e.pattern, set: e.set };
   };
 
   // css comes and goes in place; html/js edits (and unsaved live edits) can only be undone or redone by a reload.
   // `except` is an edit the caller just applied itself, so its css is not inserted again.
-  async function switchSets(tabId, url, name, on, { reload, except }) {
+  async function switchSets(tabId, url, name, on, { reload, except, othersBefore: seen }) {
     const before = await store.matching(url, KINDS);
-    const othersBefore = await openTabsEdits(tabId);
+    const othersBefore = seen ?? (await openTabsEdits(tabId));
     await store.toggle(url, name, on);
     const after = await store.matching(url, KINDS);
     const gone = before.filter((e) => !after.some((x) => x.id === e.id));

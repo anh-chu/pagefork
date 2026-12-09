@@ -413,6 +413,22 @@ test('export with overwrite replaces our files and deletes nothing else', async 
   });
 });
 
+test('export with overwrite never writes through a hard link to a file outside the export', async () => {
+  const tokensOnly = { ...DATA, edits: [DATA.edits[0]] };
+  await withExporter({ design_set: () => tokensOnly }, async (d) => {
+    const dir = path.join(tmp(), 'export');
+    fs.mkdirSync(dir);
+    const sibling = path.join(path.dirname(dir), 'sibling.txt');
+    fs.writeFileSync(sibling, 'keep');
+    fs.linkSync(sibling, path.join(dir, 'README.md'));
+    const r = await d.rpc('export_design_system', { set: 'brand', dir, overwrite: true });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep');
+    assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /Design system: brand/);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'tokens.json']); // no temp file left behind
+  });
+});
+
 test('export: capture failures still write the text files, name the failure, and go on to the next component', async () => {
   const cases = {
     'active_tab throws': { over: { active_tab: () => Promise.reject(new Error('No active tab')) }, re: /No active tab/ },

@@ -14,7 +14,28 @@ export function cutHtml(h, limit = HTML_CUT) {
 
 const text = (s) => `${s.replace(/\r\n?/g, '\n').replace(/\n+$/, '')}\n`;
 const json = (v) => text(JSON.stringify(v, null, 2));
-const num = (s) => /^-?(\d+\.?\d*|\.\d+)$/.test(s);
+const NUM = /^-?(\d+\.?\d*|\.\d+)$/;
+const num = (s) => NUM.test(s) && Number.isFinite(Number(s)); // a numeral past the double range would serialize as null
+
+// Split a font-family list on commas outside quotes; a part that is one whole quoted string loses its quotes.
+function families(v) {
+  const parts = [];
+  let cur = '';
+  let q = null;
+  for (const ch of v) {
+    if (q) {
+      if (ch === q) q = null;
+    } else if (ch === '"' || ch === "'") q = ch;
+    else if (ch === ',') {
+      parts.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim()).map((p) => (/^(["'])/.test(p) && p.length > 1 && p.endsWith(p[0]) && !p.slice(1, -1).includes(p[0]) ? p.slice(1, -1) : p)).filter(Boolean);
+}
 
 // Folder names come from component names only: the first of a name takes it, later ones (or a name equal ignoring
 // case) take -2, -3, ..., so every folder name is unique case-insensitively.
@@ -47,16 +68,16 @@ export function tokenEntry(key, raw) {
     return { $value: { colorSpace: 'srgb', components: [r / 255, g / 255, b / 255], ...(a !== 1 && { alpha: a }), hex: `#${h2(r)}${h2(g)}${h2(b)}` }, $type: 'color' };
   }
   const dim = /^(-?(?:\d+\.?\d*|\.\d+))(px|rem)$/.exec(v);
-  if (dim) return { $value: { value: Number(dim[1]), unit: dim[2] }, $type: 'dimension' };
+  if (dim && num(dim[1])) return { $value: { value: Number(dim[1]), unit: dim[2] }, $type: 'dimension' };
   const dur = /^(-?(?:\d+\.?\d*|\.\d+))(ms|s)$/.exec(v);
-  if (dur) return { $value: { value: Number(dur[1]), unit: dur[2] }, $type: 'duration' };
+  if (dur && num(dur[1])) return { $value: { value: Number(dur[1]), unit: dur[2] }, $type: 'duration' };
   if (k.includes('weight')) {
     if (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 1000) return { $value: Number(v), $type: 'fontWeight' };
     if (WEIGHTS.has(v.toLowerCase())) return { $value: v.toLowerCase(), $type: 'fontWeight' };
   }
   if (num(v)) return { $value: Number(v), $type: 'number' };
   if ((k.includes('font') || k.includes('family')) && !/weight|size|color/.test(k) && !/[()]/.test(v)) {
-    const parts = v.split(',').map((p) => p.trim().replace(/^(["'])(.*)\1$/, '$2')).filter(Boolean);
+    const parts = families(v);
     if (parts.length) return { $value: parts.length === 1 ? parts[0] : parts, $type: 'fontFamily' };
   }
   return { $value: raw };
@@ -64,9 +85,9 @@ export function tokenEntry(key, raw) {
 
 // Every tokens edit merged in creation order (a later one wins per name), keys sorted by code unit.
 export function mergeTokens(edits) {
-  const all = {};
-  for (const e of edits.filter((x) => x.kind === 'tokens')) for (const [n, v] of Object.entries(e.payload.tokens)) all[n.replace(/^--/, '')] = v;
-  return Object.fromEntries(Object.keys(all).sort().map((k) => [k, tokenEntry(k, all[k])]));
+  const all = new Map(); // not a plain object: a token named --__proto__ is a valid name
+  for (const e of edits.filter((x) => x.kind === 'tokens')) for (const [n, v] of Object.entries(e.payload.tokens)) all.set(n.replace(/^--/, ''), v);
+  return Object.fromEntries([...all.keys()].sort().map((k) => [k, tokenEntry(k, all.get(k))]));
 }
 
 function slotsOf(template = '') {

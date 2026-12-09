@@ -1251,6 +1251,17 @@ test('set_tokens persisted: inserted text equals the stored edit\'s css (default
   assert.deepEqual(sheetsOf(log, 'remove').sort(), [[1, text], [3, text]]);
 });
 
+test('set_tokens persisted into an enabled set reaches every other open tab the pattern covers', async () => {
+  const { c, log, store, openTabs } = rig();
+  openTabs.push({ id: 3, url: TP });
+  await store.add({ pattern: TP, kind: 'tokens', payload: T({ '--z': '1px' }), set: 'brand' }); // the set exists and is on
+  log.length = 0;
+  await c.commands.set_tokens({ tabId: 1, tokens: { '--brand': 'blue' }, persist: true, pattern: TP, url: TP, set: 'brand' });
+  const text = 'html[data-pagefork-sets~="brand"]{--brand:blue !important}';
+  for (const id of [1, 3]) assert.equal(sheetsOf(log, 'insert').filter(([t, x]) => t === id && x === text).length >= 1, true, `tab ${id}`);
+  assert.equal(sheetsOf(log, 'insert').some(([t]) => t === 2), false);
+});
+
 test('set_tokens with a pattern that does not cover the tab: saved, nothing inserted', async () => {
   const { c, log, store } = rig();
   const r = await c.commands.set_tokens({ tabId: 1, tokens: { '--a': 'red' }, persist: true, pattern: 'https://a.com/other', url: TP, set: 'fresh' });

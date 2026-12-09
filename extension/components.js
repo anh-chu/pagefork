@@ -283,10 +283,22 @@ export function pageforkComponents(msg) {
     return { x: x + scrollX, y: y + scrollY, width: Math.max(...rs.map((r) => r.right)) - x, height: Math.max(...rs.map((r) => r.bottom)) - y };
   };
   // Scroll positions are recorded once, before the first scroll, for the window and every ancestor of the instance.
+  // Visible means inside the window and inside the padding box of every ancestor that clips (overflow other than visible).
+  const clipped = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return true;
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const st = getComputedStyle(a);
+      if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
+      const b = a.getBoundingClientRect();
+      const l = b.left + a.clientLeft;
+      const t = b.top + a.clientTop;
+      if (r.left < l || r.top < t || r.right > l + a.clientWidth || r.bottom > t + a.clientHeight) return true;
+    }
+    return false;
+  };
   const reveal = (C, els) => {
-    const r = docRect(els);
-    const inView = r.x >= scrollX && r.y >= scrollY && r.x + r.width <= scrollX + innerWidth && r.y + r.height <= scrollY + innerHeight;
-    if (inView) return;
+    if (!els.some(clipped)) return;
     if (!C.scroll) {
       C.scroll = [[null, scrollX, scrollY]];
       for (let a = els[0].parentElement; a; a = a.parentElement) C.scroll.push([a, a.scrollLeft, a.scrollTop]);
@@ -472,6 +484,10 @@ export function pageforkComponents(msg) {
     if (html && !html.hasAttribute(RT)) stamp();
     const want = new Map();
     let skipped = 0;
+    if (S.stash?.length && (S.skip === null || Date.now() >= S.skipUntil)) {
+      for (const { n, parent, next } of S.stash.reverse()) if (parent.isConnected && !n.isConnected) parent.insertBefore(n, next?.parentNode === parent ? next : null);
+      S.stash = null;
+    }
     // One rule can be held out (the export's Before): runtime only, so S.saved, the sheets and S.fpm stay as they are.
     const rules = [...S.saved, ...S.live].filter((r) => r.id !== S.skip || Date.now() >= S.skipUntil);
     // Fingerprint rules: elements that matched before stay matched without a read; only new or re-rendered ones are read.
@@ -567,6 +583,8 @@ export function pageforkComponents(msg) {
     }
     let removed = false;
     for (const n of document.querySelectorAll(OURS)) if (!kept.has(n)) {
+      // The held rule's own nodes are set aside whole, not thrown away: they go back in place when the hold ends, state and all.
+      if (S.skip !== null && n.getAttribute(RID) === S.skip && n.parentNode) (S.stash ??= []).push({ n, parent: n.parentNode, next: n.nextSibling });
       n.remove();
       removed = true;
     }

@@ -172,3 +172,30 @@ test('captureAfter on an unknown rule, and captureBefore after the instance left
   assert.deepEqual(await p.run({ captureBefore: true }), { lost: true });
   await p.run({ captureEnd: true });
 });
+
+test('R4: live state inside a marked insert survives the capture (same node, details still open)', { skip }, async (t) => {
+  const p = await open(t);
+  const rule = { ...RULES['reshape after'], template: '<details><summary>More</summary>Content</details>' };
+  await p.run({ sync: [rule] });
+  await p.frames();
+  await p.page.evaluate(() => {
+    for (const d of document.querySelectorAll('details[data-pagefork-i]')) {
+      d.open = true;
+      d.__mine = true;
+    }
+  });
+  await p.cycle('e1');
+  await p.frames();
+  assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('details[data-pagefork-i]')].map((d) => [d.open, d.__mine === true])), [[true, true], [true, true], [true, true]]);
+});
+
+test('an instance in the window but clipped by an overflow ancestor is scrolled into view, and the scroller comes back', { skip }, async (t) => {
+  const p = await open(t, `<style>body{margin:0}.b{display:block;width:80px;height:30px;background:rgb(255,0,0);border:0}#sc{height:60px;overflow:auto}</style>
+    <div id="sc"><div style="height:120px"></div><button class="b">Hidden</button><div style="height:300px"></div></div>`);
+  await p.run({ sync: [RULES.restyle] });
+  await p.frames();
+  const { shotA, shotB } = await p.cycle('e1');
+  assert.equal(await p.page.evaluate(() => document.getElementById('sc').scrollTop), 0);
+  assert.deepEqual(await p.pixel(shotA), [255, 0, 0]);
+  assert.deepEqual(await p.pixel(shotB), [255, 0, 0]);
+});
