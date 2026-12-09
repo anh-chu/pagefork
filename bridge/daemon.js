@@ -245,9 +245,10 @@ export function createDaemon({
       const file = path.join(dir, ...rel.split('/'));
       await mkdir(path.dirname(file), { recursive: true });
       // Write beside it and rename over it: an existing file that is hard-linked elsewhere keeps its other names' bytes.
-      const part = `${file}.pagefork-tmp`;
+      // A fresh random name each time, so nothing already in the folder can be in the way; wx never writes through one.
+      const part = `${file}.pagefork-tmp-${crypto.randomBytes(6).toString('hex')}`;
       try {
-        await writeFile(part, body, { flag: 'wx' }); // never through something already at that name
+        await writeFile(part, body, { flag: 'wx' });
         await rename(part, file);
       } catch (err) {
         if (err.code !== 'EEXIST') await rm(part, { force: true });

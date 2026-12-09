@@ -429,6 +429,21 @@ test('export with overwrite never writes through a hard link to a file outside t
   });
 });
 
+test('export with overwrite is not blocked by an unrelated file named like the old staging file, and leaves it alone', async () => {
+  const tokensOnly = { ...DATA, edits: [DATA.edits[0]] };
+  await withExporter({ design_set: () => tokensOnly }, async (d) => {
+    const dir = path.join(tmp(), 'export');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'old');
+    fs.writeFileSync(path.join(dir, 'README.md.pagefork-tmp'), 'mine');
+    const r = await d.rpc('export_design_system', { set: 'brand', dir, overwrite: true });
+    assert.equal(r.isError, false, r.text);
+    assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /Design system: brand/);
+    assert.equal(fs.readFileSync(path.join(dir, 'README.md.pagefork-tmp'), 'utf8'), 'mine');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'README.md.pagefork-tmp', 'tokens.json']);
+  });
+});
+
 test('export: capture failures still write the text files, name the failure, and go on to the next component', async () => {
   const cases = {
     'active_tab throws': { over: { active_tab: () => Promise.reject(new Error('No active tab')) }, re: /No active tab/ },
