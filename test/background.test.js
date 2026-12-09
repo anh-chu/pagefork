@@ -177,3 +177,22 @@ test('panel with the bridge off: inventory, detect, useVariant and use all answe
     assert.equal(r.ok, true, `${msg.type}: ${r.error}`);
   }
 });
+
+test('panel blocker 2/3: an outline by rule ids inserts the marker css and is removed on close; the saved state keeps the address the hold began at', async () => {
+  const { css, sessionData } = await boot({ edits: [comp('e1')], noBridge: true, tabUrl: URL_A });
+  await tick();
+  const p = port();
+  chrome.runtime.onConnect.fire(p);
+  await say(p, { tab: { tabId: 1, url: URL_A } });
+  await say(p, { hold: ['e1'] });
+  await say(p, { url: 'https://a.com/b' }); // history.pushState
+  await say(p, { outline: { ids: ['e1'] } });
+  const IDS_CSS = '[data-pagefork-o]{outline:2px solid #ff2d75!important;outline-offset:2px!important}';
+  assert.deepEqual(css.at(-1), ['insert', 1, IDS_CSS]);
+  assert.deepEqual(sessionData.panelState, { 1: { url: URL_A, held: ['e1'], outline: { ids: ['e1'] } } });
+  css.length = 0;
+  p.onDisconnect.fire();
+  await tick();
+  assert.deepEqual(css[0], ['remove', 1, IDS_CSS]);
+  assert.ok(css.some((c) => c[0] === 'insert' && c[2] === BTN_CSS), 'e1 restored although the panel last knew another address');
+});

@@ -1177,3 +1177,28 @@ test('panel inventory: without access only { access: false }; with access the pa
   block('https://a.com/');
   assert.deepEqual(await c.panel.inventory(1, P, ['f']), { access: false });
 });
+
+// ---- review blockers: Before across a same-document URL change, and the DOM-ready replay
+test('panel blocker 3: restore after a same-document URL change brings back the held sheet and rule of the URL it was held at', async () => {
+  const { c, log, store } = rig();
+  const e = await store.add({ pattern: 'https://a.com/a', kind: 'component', payload: named('only-a', 'a{}', 'sel-a'), set: 'S' });
+  await c.panel.hold(1, 'https://a.com/a', [e.id]);
+  log.length = 0;
+  await c.panel.restore(1, 'https://a.com/b'); // the panel only knows the new address
+  assert.deepEqual(inserts(log), [[1, 'a{}']]);
+  assert.deepEqual(syncsTo(log, 1), [['sel-a']]);
+});
+
+test('panel blocker 4: the DOM-ready replay does not put a held component css back; After then restores it once, in order', async () => {
+  const { c, log, store } = rig();
+  await store.add({ pattern: P, kind: 'js', payload: { code: 'x' }, set: 'S' });
+  const h = await store.add({ pattern: P, kind: 'component', payload: named('h', 'article{color:red}', 'sel-h'), set: 'S' });
+  await c.onCommitted(1, P, 'd1'); // the leading css run is empty: the js edit comes first
+  await c.panel.hold(1, P, [h.id]);
+  log.length = 0;
+  await c.onDomReady(1, P, 'd1');
+  assert.deepEqual(inserts(log), [], 'held css stays out');
+  for (const s of syncsTo(log, 1)) assert.ok(!s.includes('sel-h'));
+  await c.panel.restore(1, P);
+  assert.deepEqual(inserts(log), [[1, 'article{color:red}']]);
+});

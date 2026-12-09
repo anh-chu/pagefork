@@ -54,3 +54,9 @@ test('cacheValid: false for another document or a missing entry', () => {
   assert.equal(cacheValid(undefined, 'd1'), false);
   assert.equal(cacheValid({ documentId: undefined, clusters: [] }, undefined), false);
 });
+
+test('components blocker 6: the variants offered are those every edit of the component has', () => {
+  const two = [comp('e1', 'Card', { variants: { regular: {}, compact: {} }, variant: 'regular' }), comp('e2', 'Card', { variants: { regular: {} }, variant: 'regular' })];
+  const [r] = components([set('s', two)], {});
+  assert.deepEqual(r.variants, ['regular']);
+});

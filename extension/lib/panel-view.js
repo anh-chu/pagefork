@@ -20,6 +20,7 @@ export const savedFingerprints = (sets) => new Set(sets.flatMap((s) => s.edits).
 export const rowKey = (set, name) => `${set}\u0000${name}`;
 
 // One row per (set, component name): edits of the same name (one per URL pattern) are one component.
+// `variants` are the ones every edit has: use_variant refuses a name any of them lacks.
 // A held group (Before) keeps the count it had: its rules are out of the page, so the runtime reports none.
 export function components(sets, counts = {}, prev = {}, held = []) {
   const rows = [];
@@ -36,7 +37,7 @@ export function components(sets, counts = {}, prev = {}, held = []) {
       const cfg = componentConfig(edits[0].payload);
       const isHeld = ids.some((id) => held.includes(id));
       const count = !s.enabled ? 0 : isHeld ? (prev[key] ?? 0) : ids.reduce((n, id) => n + (counts[id] ?? 0), 0);
-      rows.push({ key, set: s.name, name, ids, level: cfg.level, variant: edits[0].payload.variant, variants: Object.keys(edits[0].payload.variants ?? {}), count, enabled: s.enabled });
+      rows.push({ key, set: s.name, name, ids, level: cfg.level, variant: edits[0].payload.variant, variants: Object.keys(edits[0].payload.variants ?? {}).filter((v) => edits.every((e) => Object.hasOwn(e.payload.variants ?? {}, v))), count, enabled: s.enabled });
     }
   }
   return rows;

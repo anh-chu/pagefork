@@ -7,7 +7,7 @@
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
 // { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] };
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
-// { outline: { fingerprint } | { name } | null, scroll? } -> { count } (marks a cluster's members with data-pagefork-o; a name needs no write);
+// { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { sync: [rule] } replaces the saved rules (unsaved live ones stay); { live: rule } adds an unsaved rule.
 // rule = { id, name, selector | fingerprint, level?, template?, position? }. sync and live return { count, skipped }.
 // A fingerprint is built from the tag, the ARIA role, the child tag shape to depth 2 and a few computed styles; never
@@ -241,6 +241,15 @@ export function pageforkComponents(msg) {
       for (const e of found) e.setAttribute(OUT, '');
       count = found.length;
       first = found[0] ?? null;
+    } else if (Array.isArray(o?.ids)) {
+      // The instances of exactly these rules (a name can be shared by rules of other sets): their replacements, and the
+      // originals of restyle/reshape rules that are not hidden.
+      const ids = new Set(o.ids.map(String));
+      const owner = globalThis.__pageforkComponents?.owner;
+      const found = [...document.querySelectorAll(`[${REP}][${RID}],[${MARK}]:not([${HID}])`)].filter((e) => (e.hasAttribute(REP) ? ids.has(e.getAttribute(RID)) : ids.has(String(owner?.get(e)))));
+      for (const e of found) e.setAttribute(OUT, '');
+      count = found.length;
+      first = found.find(shownNow) ?? found[0] ?? null;
     } else if (o && /^[A-Za-z0-9_-]{1,40}$/.test(o.name ?? '')) {
       // The replacement, or the original of a restyle/reshape; a hidden original is not what the page shows.
       const found = [...document.querySelectorAll(`[${REP}="${o.name}"],[${MARK}="${o.name}"]:not([${HID}])`)];
@@ -252,7 +261,7 @@ export function pageforkComponents(msg) {
     return { count };
   }
 
-  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null, counts: {} });
+  const S = (globalThis.__pageforkComponents ??= { saved: [], live: [], n: 0, observer: null, raf: 0, timer: 0, passes: 0, gen: 0, tpl: new Map(), ls: [], skipped: 0, by: new WeakMap(), hid: new Set(), fpm: new Map(), fpKey: '', schedule: null, counts: {}, owner: new WeakMap() });
   S.gen = performance.timeOrigin + performance.now();
   const stamp = () => document.documentElement?.setAttribute(RT, String(S.gen));
 
@@ -448,6 +457,7 @@ export function pageforkComponents(msg) {
     }
     S.counts = {};
     for (const r of want.values()) S.counts[r.id] = (S.counts[r.id] ?? 0) + 1;
+    for (const [el, r] of want) (S.owner ??= new WeakMap()).set(el, r.id); // which rule an original belongs to, for the panel's outline
     for (const el of document.querySelectorAll(`[${MARK}]`)) if (!want.has(el)) el.removeAttribute(MARK);
     const kept = new Set();
     const hidden = new Set();

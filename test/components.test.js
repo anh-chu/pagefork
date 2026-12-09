@@ -1128,3 +1128,18 @@ test('panel R3: on a 1000-item page a cluster outline scrolls its first member i
   await p.frames(2);
   assert.equal(await p.page.evaluate(() => { const r = document.querySelector('[data-pagefork-o]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true);
 });
+
+test('panel R3 blocker 2: an outline by rule ids marks only those rules\' instances (restyle original, replacement), not another rule of the same name, and scrolls to the first of them', { skip }, async (t) => {
+  const p = await iso(t, `<!doctype html><div id="top"><button class="a">1</button></div><div style="height:4000px"></div><div id="low"><button class="b">2</button></div>`);
+  await p.run({ sync: [{ id: 'e1', name: 'Button', selector: '#top > button' }, { id: 'e2', name: 'Button', selector: '#low > button', level: 'replace', template: '<a class="rep">{{text}}</a>' }] });
+  await p.frames(2);
+  const outlined = () => p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => e.className));
+  assert.equal((await p.run({ outline: { ids: ['e2'] }, scroll: true })).count, 1);
+  await p.frames(2);
+  assert.deepEqual(await outlined(), ['rep'], 'the second rule\'s replacement only');
+  assert.equal(await p.page.evaluate(() => { const r = document.querySelector('.rep').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), true, 'scrolled to the selected rule\'s instance');
+  assert.equal((await p.run({ outline: { ids: ['e1'] } })).count, 1);
+  assert.deepEqual(await outlined(), ['a']);
+  await p.run({ outline: null });
+  assert.deepEqual(await outlined(), []);
+});

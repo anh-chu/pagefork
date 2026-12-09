@@ -43,6 +43,7 @@ const SCENARIOS = {
     ),
     cache: { documentId: 'doc1', clusters: [cluster('k1', 'Row', 7), cluster('k2', 'Nav', 2)] },
   }),
+  base: () => ({ inv: inv([{ name: 'Calm', enabled: true, edits: [edit('e1', 'Card', { variants: { a: {}, b: {} } })] }], { e1: 2 }) }),
   empty: () => ({ inv: inv([]) }),
   many: () => ({ inv: inv([{ name: 'Calm', enabled: true, edits: Array.from({ length: 200 }, (_, i) => edit(`e${i}`, `Component-${i}`)) }], Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`e${i}`, i]))) }),
   long: () => ({
@@ -79,13 +80,14 @@ async function open(t, scenario, { width = 320, scheme = 'light' } = {}) {
         connect: () => ({ postMessage: (m) => log.posts.push(m), onDisconnect: ev(), onMessage: ev() }),
         sendMessage: async (m) => {
           log.messages.push(m);
+          if (m.type === 'detect' && window.__gate) await window.__gate; // a slow scan, released by the test
           const r = { state: { connected: false, access: window.__cfg.access }, inventory: window.__cfg.inv, detect: { clusters: window.__cfg.detected ?? [] } }[m.type];
           return { ok: true, result: r ?? {} };
         },
       },
       storage: { session: { get: async (k) => (window.__cfg.cache && k === 'detect:1' ? { [k]: window.__cfg.cache } : {}), set: async (o) => void log.writes.push(o) }, onChanged: ev() },
       permissions: { contains: async () => window.__cfg.access, request: async (o) => (log.requests.push(o), true), onAdded: ev(), onRemoved: ev() },
-      webNavigation: { onCommitted: ev(), getFrame: async () => ({ documentId: 'doc1' }) },
+      webNavigation: { onCommitted: ev(), getFrame: async ({ tabId }) => ({ documentId: window.__docs?.[tabId] ?? 'doc1' }) },
     };
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (s) => void log.copied.push(s) } });
   }, cfg);
@@ -184,7 +186,7 @@ test('panel R1: rows post the outline; Before and After post the hold; Back post
   await p.page.selectOption('select[aria-label="Variant"]', 'roomy');
   await p.page.click('text=Back');
   const { posts, messages } = await p.log();
-  assert.deepEqual(posts.filter((m) => m.hold !== undefined || m.outline !== undefined), [{ outline: { name: 'Card' } }, { hold: ['e1'] }, { hold: null }, { outline: null }]);
+  assert.deepEqual(posts.filter((m) => m.hold !== undefined || m.outline !== undefined), [{ outline: { ids: ['e1'] } }, { hold: ['e1'] }, { hold: null }, { outline: null }]);
   assert.deepEqual(messages.find((m) => m.type === 'useVariant'), { type: 'useVariant', set: 'Calm', name: 'Card', variant: 'roomy', tabId: 1, url: 'https://a.com/' });
 });
 
@@ -276,4 +278,47 @@ test('popup: Open side panel is present on a chrome:// tab, and the footer is st
   assert.equal(await page.evaluate(() => Math.round(document.querySelector('footer').getBoundingClientRect().height)), 28);
   const blocked = await popup(t, { url: 'chrome://settings' });
   assert.equal(await blocked.locator('#openPanel').isVisible(), true);
+});
+
+test('panel blocker 5: a component on its base configuration shows no variant as active, and choosing the first variant sends useVariant', { skip }, async (t) => {
+  const p = await open(t, 'base');
+  await p.page.click('.item:first-child');
+  const sel = p.page.locator('select[aria-label="Variant"]');
+  assert.notEqual(await sel.evaluate((s) => s.selectedOptions[0].textContent), 'a', 'a is not shown as active');
+  await sel.focus();
+  await p.page.keyboard.press('Home');
+  await p.settle();
+  assert.deepEqual((await p.log()).messages.filter((m) => m.type === 'useVariant').map((m) => m.variant), ['a']);
+});
+
+const gatedScan = async (t) => {
+  const p = await open(t, 'rows');
+  await p.page.evaluate(() => {
+    window.__cfg.detected = [{ id: 'k9', name: 'Slow', count: 3, fingerprint: 'slow|fp', selector: null, sampleHtml: '', rect: {} }];
+    window.__gate = new Promise((r) => (window.__release = r));
+  });
+  await p.page.click('#find');
+  await p.settle();
+  return p;
+};
+const detectWrites = async (p) => (await p.log()).writes.filter((w) => Object.keys(w).some((k) => k.startsWith('detect:')));
+
+test('panel blocker 1: a scan still running when the tab switches never writes into the other tab\'s cache', { skip }, async (t) => {
+  const p = await gatedScan(t);
+  await p.page.evaluate(() => { window.__docs = { 2: 'doc2' }; window.__tab = { id: 2, url: 'https://a.com/two', windowId: 1 }; chrome.tabs.onActivated.fire({ tabId: 2, windowId: 1 }); });
+  await p.settle();
+  await p.page.evaluate(() => window.__release());
+  await p.settle();
+  for (const w of await detectWrites(p)) assert.deepEqual(Object.keys(w), ['detect:1'], 'only tab 1\'s own cache');
+  assert.ok(!(await detectWrites(p)).some((w) => w['detect:1']?.documentId === 'doc2'), 'tab 1\'s result is not labelled with another document');
+});
+
+test('panel blocker 1: a same-tab navigation during a scan discards the old page\'s result', { skip }, async (t) => {
+  const p = await gatedScan(t);
+  await p.page.evaluate(() => { window.__docs = { 1: 'doc2' }; chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 }); });
+  await p.settle();
+  await p.page.evaluate(() => window.__release());
+  await p.settle();
+  assert.deepEqual(await detectWrites(p), []);
+  assert.equal(await p.page.locator('.item:has-text("Slow")').count(), 0);
 });

@@ -126,20 +126,22 @@ chrome.action.setBadgeBackgroundColor({ color: IDLE_COLOR });
 // selection outline) so closing the panel, or the worker restarting, puts the page back. It needs no bridge.
 const NAME = /^[A-Za-z0-9_-]{1,40}$/;
 const outlineCss = (t) => {
-  const sel = t.fingerprint !== undefined ? '[data-pagefork-o]' : `[data-pagefork-c="${t.name}"]:not([data-pagefork-hidden]),[data-pagefork-r="${t.name}"]`;
+  const sel = t.fingerprint !== undefined || t.ids ? '[data-pagefork-o]' : `[data-pagefork-c="${t.name}"]:not([data-pagefork-hidden]),[data-pagefork-r="${t.name}"]`;
   return `${sel}{outline:2px solid #ff2d75!important;outline-offset:2px!important}`;
 };
+const IDS = (ids) => Array.isArray(ids) && ids.length > 0 && ids.every((i) => typeof i === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(i));
+const validOutline = (t) => t.fingerprint !== undefined || (t.ids !== undefined ? IDS(t.ids) : NAME.test(t.name ?? ''));
 const panels = new Set(); // { tabId, url, held: [editId] | null, outline: { name } | { fingerprint } | null }
 const persistPanels = () =>
   chrome.storage.session
-    .set({ panelState: Object.fromEntries([...panels].filter((p) => p.tabId !== undefined && (p.held || p.outline)).map((p) => [p.tabId, { url: p.url, held: p.held, outline: p.outline }])) })
+    .set({ panelState: Object.fromEntries([...panels].filter((p) => p.tabId !== undefined && (p.held || p.outline)).map((p) => [p.tabId, { url: p.held ? p.holdUrl ?? p.url : p.url, held: p.held, outline: p.outline }])) })
     .catch((err) => console.warn('panel state', err.message));
 // Back to what the page shows without the panel: outline off, held edits restored.
 async function releasePanel(p) {
   const { tabId, url, held, outline } = p;
   p.held = p.outline = null;
   if (outline) {
-    if (outline.name === undefined || NAME.test(outline.name)) await css.remove(tabId, outlineCss(outline)).catch((err) => console.warn('removeCSS', err.message));
+    if (validOutline(outline)) await css.remove(tabId, outlineCss(outline)).catch((err) => console.warn('removeCSS', err.message));
     await panel.outline(tabId, null);
   }
   if (held) await panel.restore(tabId, url, held).catch((err) => console.warn('panel restore', err.message));
@@ -170,6 +172,7 @@ chrome.runtime.onConnect.addListener((port) => {
           if (msg.hold) {
             await panel.hold(p.tabId, p.url, msg.hold);
             p.held = msg.hold;
+            p.holdUrl = p.url;
           } else {
             await panel.restore(p.tabId, p.url, p.held);
             p.held = null;
@@ -180,8 +183,8 @@ chrome.runtime.onConnect.addListener((port) => {
           p.outline = null;
           if (prev) await css.remove(p.tabId, outlineCss(prev)).catch((err) => console.warn('removeCSS', err.message));
           const t = msg.outline;
-          if (t && (t.fingerprint !== undefined || NAME.test(t.name ?? ''))) {
-            p.outline = t.fingerprint !== undefined ? { fingerprint: t.fingerprint } : { name: t.name };
+          if (t && validOutline(t)) {
+            p.outline = t.fingerprint !== undefined ? { fingerprint: t.fingerprint } : t.ids ? { ids: t.ids } : { name: t.name };
             await css.insert(p.tabId, outlineCss(p.outline)).catch((err) => console.warn('insertCSS', err.message));
             await panel.outline(p.tabId, p.outline);
           } else await panel.outline(p.tabId, null);

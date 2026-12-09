@@ -41,7 +41,7 @@ connect();
 setInterval(() => post({ ping: 1 }), 20000); // traffic on a port keeps the worker alive while the panel is open
 
 async function send(msg) {
-  const r = await chrome.runtime.sendMessage({ ...msg, tabId: state.tabId, url: state.url });
+  const r = await chrome.runtime.sendMessage({ tabId: state.tabId, url: state.url, ...msg });
   if (!r?.ok) throw new Error(r?.error ?? 'No answer from the extension');
   return r.result;
 }
@@ -50,7 +50,7 @@ const showError = (e) => {
   $('error').textContent = e.message;
 };
 
-const target = (sel) => (sel.type === 'c' ? { name: sel.row.name } : { fingerprint: sel.cluster.fingerprint });
+const target = (sel) => (sel.type === 'c' ? { ids: sel.row.ids } : { fingerprint: sel.cluster.fingerprint });
 const cacheKey = (tabId) => `detect:${tabId}`;
 const documentOf = async (tabId) => (await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null))?.documentId;
 
@@ -131,10 +131,15 @@ function setView(view) {
 async function find() {
   $('find').disabled = true;
   try {
-    const { clusters: found } = await send({ type: 'detect' });
-    const entry = { documentId: await documentOf(state.tabId), clusters: found.map(({ id, name, count, fingerprint }) => ({ id, name, count, fingerprint })) };
-    state.detect = entry;
-    await chrome.storage.session.set({ [cacheKey(state.tabId)]: entry });
+    // The result belongs to the tab and document the scan started on, whatever the panel shows when it returns.
+    const { tabId } = state;
+    const documentId = await documentOf(tabId);
+    const { clusters: found } = await send({ type: 'detect', tabId });
+    if ((await documentOf(tabId)) === documentId) {
+      const entry = { documentId, clusters: found.map(({ id, name, count, fingerprint }) => ({ id, name, count, fingerprint })) };
+      await chrome.storage.session.set({ [cacheKey(tabId)]: entry });
+      if (state.tabId === tabId) state.detect = entry;
+    }
     await refresh();
   } catch (e) {
     showError(e);
@@ -236,7 +241,9 @@ function renderDetail() {
     }));
     nodes.push(seg);
     if (sel.row.variants.length) {
-      const picker = el('select', { title: sel.row.variant ?? '' }, sel.row.variants.map((v) => el('option', { value: v, textContent: v, selected: v === sel.row.variant })));
+      // On the base configuration no variant is active: show that, so the first variant is a change like any other.
+      const base = sel.row.variants.includes(sel.row.variant) ? [] : [el('option', { value: '', textContent: 'Base', disabled: true, selected: true })];
+      const picker = el('select', { title: sel.row.variant ?? '' }, [...base, ...sel.row.variants.map((v) => el('option', { value: v, textContent: v, selected: v === sel.row.variant }))]);
       picker.setAttribute('aria-label', 'Variant');
       picker.onchange = () => pickVariant(sel.row, picker.value);
       nodes.push(el('div', { className: 'field' }, [el('span', { textContent: 'Variant' }), picker]));
