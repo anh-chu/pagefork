@@ -44,8 +44,10 @@ export function createCommands({ store, tabs, css, runtime, sessions, marks, pag
       return {};
     }
     const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
-    // A pattern that does not cover this tab is saved for later; there is nothing to switch on here.
-    if (a.url && urlMatches(e.pattern, a.url)) await switchSets(a.tabId, a.url, e.set, true, { reload: false, except: e.id });
+    // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
+    // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
+    const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));
+    if (forTab) await switchSets(a.tabId, a.url, e.set, true, { reload: false, except: e.id });
     await marks.refresh(a.tabId, a.url);
     return { editId: e.id, pattern: e.pattern, set: e.set };
   };

@@ -775,6 +775,16 @@ test('set_component with an explicit pattern for another URL saves the edit and 
   assert.deepEqual(log.filter((l) => l[0] === 'insert' || (l[0] === 'run' && !l[2].check)), []);
 });
 
+test('add_css into a switched-off set with a pattern for another page still switches the set on, as in 0.4.0', async () => {
+  const { c, store } = rig();
+  const a = 'https://a.com/a';
+  await c.commands.add_css({ tabId: 1, css: 'a{}', persist: true, pattern: a, url: a, set: 'S' });
+  await c.commands.use_set({ tabId: 1, url: a, set: 'S', on: false });
+  await c.commands.add_css({ tabId: 1, css: 'b{}', persist: true, pattern: 'https://a.com/b', url: a, set: 'S' });
+  assert.equal((await store.list()).length, 2);
+  assert.deepEqual((await store.matching(a, ['css'])).map((e) => e.payload.css), ['a{}'], 'S is on again, so its /a edit replays');
+});
+
 test('saving a component into a switched-off set brings the older css back in creation order, here and in other open tabs', async () => {
   const { c, log, store, openTabs } = rig();
   openTabs.push({ id: 3, url: 'https://a.com/p' });
