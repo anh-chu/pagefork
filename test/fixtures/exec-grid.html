@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Executions grid fixture (synthetic)</title>
+<style>
+  body{margin:0;font:13px sans-serif}
+  .MuiDrawer-root{position:absolute;left:0;top:0;width:60px}
+  main{position:absolute;left:68px;top:0;width:600px}
+  .MuiAvatar-root{display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgb(200,200,200)}
+  .side .MuiAvatar-root{width:32px;height:32px;background:rgb(0,120,200)}
+  .MuiDataGrid-root .MuiAvatar-root{width:24px;height:24px;margin:2px}
+  .MuiDataGrid-columnHeaders{display:flex}
+  .MuiDataGrid-columnHeader{display:block;padding:4px;width:90px;font-weight:700;background:rgb(240,240,240)}
+  .MuiDataGrid-columnHeader svg,.hd svg{width:10px;height:10px}
+  .MuiDataGrid-row{display:flex}
+</style>
+<div class="MuiDrawer-root side">
+  <div class="MuiAvatar-root" data-t="side-avatar">A</div>
+  <div role="columnheader" class="MuiDataGrid-columnHeader" data-t="side-header"><div><span>Menu</span></div><div><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></div></div>
+</div>
+<main>
+  <div class="MuiDataGrid-root">
+    <div role="row" class="MuiDataGrid-columnHeaders">
+      <div role="columnheader" class="MuiDataGrid-columnHeader" data-t="check-header"><div><span><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></span></div><div><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></div></div>
+      <div role="columnheader" class="MuiDataGrid-columnHeader" data-t="name-header"><div><span>Name</span></div><div><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></div></div>
+      <div role="columnheader" class="MuiDataGrid-columnHeader" data-t="status-header"><div><span>Status</span></div><div><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></div></div>
+      <div role="columnheader" class="MuiDataGrid-columnHeader" data-t="owner-header"><div><span>Owner</span></div><div><svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg></div></div>
+    </div>
+    <div class="MuiDataGrid-virtualScroller"><div class="MuiDataGrid-renderZone">
+      <div class="MuiDataGrid-row"><div class="MuiAvatar-root" data-t="grid-avatar">A</div></div>
+      <div class="MuiDataGrid-row"><div class="MuiAvatar-root" data-t="grid-avatar">A</div></div>
+      <div class="MuiDataGrid-row"><div class="MuiAvatar-root" data-t="grid-avatar">A</div></div>
+      <div class="MuiDataGrid-row"><div class="MuiAvatar-root" data-t="grid-avatar">A</div></div>
+      <div class="MuiDataGrid-row"><div class="MuiAvatar-root" data-t="grid-avatar">A</div></div>
+    </div></div>
+  </div>
+</main>

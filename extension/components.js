@@ -5,7 +5,7 @@
 // must not reference anything outside itself.
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
-// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] };
+// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] } (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
 // { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { captureAfter: { id } } -> { count, rect, rendered } | { count: 0 } (read only, apart from scrolling the instance into view; the design export's "after");
@@ -134,6 +134,30 @@ export function pageforkComponents(msg) {
     const r = e.getBoundingClientRect();
     return e.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.height > 0;
   };
+  // The representative instance of a list (lower key wins, ties keep document order): shown now, then inside main
+  // (only when some instance is) / not inside a landmark / inside one, then has text / only a sized img or svg / neither, then in the viewport.
+  const sampleOf = (els) => {
+    const MAIN = 'main,[role=main]';
+    const LAND = 'nav,aside,header,footer,[role=navigation],[role=banner],[role=contentinfo],[role=complementary]';
+    const anyMain = els.some((e) => e.closest(MAIN));
+    const sized = (e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    let best = null;
+    let bestKey = Infinity;
+    for (const e of els) {
+      const r = e.getBoundingClientRect();
+      const a = shownNow(e) ? 0 : 1;
+      const b = anyMain && e.closest(MAIN) ? 0 : e.closest(LAND) ? 2 : 1;
+      const c = /[^\s\u200b-\u200d\u2060]/.test(e.textContent) ? 0 : [...e.querySelectorAll('img,svg')].some(sized) ? 1 : 2;
+      const d = r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight ? 0 : 1;
+      const key = a * 1000 + b * 100 + c * 10 + d;
+      if (key < bestKey) [best, bestKey] = [e, key];
+      if (key === 0) break;
+    }
+    return best;
+  };
   const withTag = (tag) => [...document.getElementsByTagName(tag)].filter((e) => !e.closest(OURS));
   const byFingerprint = (f) => {
     const read = readFingerprints(withTag(tagOf(f)).filter((e) => !e.hasAttribute(HID))); // a hidden original belongs to its replacement's rule
@@ -187,10 +211,12 @@ export function pageforkComponents(msg) {
       .sort((a, b) => read.info.get(b[0]).weight - read.info.get(a[0]).weight || b[1].length - a[1].length)
       .slice(0, limit);
     const taken = new Map();
+    const hits = new Map(); // querySelectorAll by selector for this detect: scope strings recur across clusters
     const exact = (sel, members) => {
       let hit;
       try {
-        hit = [...document.querySelectorAll(sel)]; // unfiltered: a selector that also reaches our replacements or hidden originals is not exact
+        if (!hits.has(sel)) hits.set(sel, [...document.querySelectorAll(sel)]);
+        hit = hits.get(sel); // unfiltered: a selector that also reaches our replacements or hidden originals is not exact
       } catch {
         return false;
       }
@@ -204,6 +230,32 @@ export function pageforkComponents(msg) {
       if (t.split(/[-_]/).some((p) => p.length >= 5 && (p.match(/[A-Za-z]\d|\d[A-Za-z]/g) ?? []).length >= 2)) return false;
       if (/^[A-Za-z]{5,8}$/.test(t) && (t.slice(1).match(/[A-Z]/g) ?? []).length >= 2) return false;
       return true;
+    };
+    // `<scope> <tag.class>` or `<scope> <tag>`: the scope is the nearest common ancestor of the members or one of its
+    // ancestors (the common ancestor and up to 6 above it, nearest first) with a stable id, a stable class token or a landmark tag. A candidate is dropped
+    // for good once an ancestor holds a non-member of it (every scope above holds it too). Existing exact tries come first.
+    // ponytail: worst case about +0.5 s at limit 100 on pages of 9k elements; cache scope candidates per ancestor to lift it.
+    const scoped = (members, classes, tag) => {
+      let a = members[0].parentElement;
+      while (a && !members.every((m) => a.contains(m))) a = a.parentElement;
+      let cands = [...classes, tag];
+      for (let i = 0; a && i <= 6 && cands.length; i++, a = a.parentElement) {
+        cands = cands.filter((c) => {
+          try {
+            return a.querySelectorAll(c).length === members.length;
+          } catch {
+            return false;
+          }
+        });
+        const scopes = [
+          ...(a.id && stableToken(a.id) ? [`#${CSS.escape(a.id)}`] : []),
+          ...[...a.classList].filter(stableToken).map((t) => `.${CSS.escape(t)}`),
+          ...(['main', 'nav', 'aside'].includes(a.localName) ? [a.localName] : []),
+          ...(a.getAttribute('role') === 'main' ? ['[role="main"]'] : []),
+        ];
+        for (const sc of scopes) for (const c of cands) if (exact(`${sc} ${c}`, members)) return `${sc} ${c}`;
+      }
+      return null;
     };
     const upper = (w) => w.charAt(0).toUpperCase() + w.slice(1);
     const clusters = big.map(([f, members]) => {
@@ -221,15 +273,16 @@ export function pageforkComponents(msg) {
       const path = [first.parentElement, first.parentElement?.parentElement].map((e) => e?.localName);
       const byClass = [...(pick ? [pick] : []), ...common.filter((t) => t !== pick)].map((t) => `${first.localName}.${CSS.escape(t)}`);
       const tries = [...byClass, ...last, ...last.map((l) => `${path[0]}>${l}`), ...last.map((l) => `${path[1]}>${path[0]}>${l}`)].filter((s) => !s.startsWith('undefined') && !s.includes('>undefined'));
-      const rect = first.getBoundingClientRect();
+      const sample = sampleOf(members);
+      const rect = sample.getBoundingClientRect();
       return {
         id: hash([f]).toString(36),
         name: n === 1 ? base : `${base}-${n}`,
         count: members.length,
         weight: read.info.get(f).weight,
         fingerprint: f,
-        selector: tries.find((s) => exact(s, members)) ?? null,
-        sampleHtml: first.outerHTML.slice(0, 2000),
+        selector: tries.find((s) => exact(s, members)) ?? scoped(members, byClass, first.localName),
+        sampleHtml: sample.outerHTML.slice(0, 2000),
         rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
       };
     });
@@ -362,7 +415,7 @@ export function pageforkComponents(msg) {
     if (!count) return { count: 0 };
     const C = (globalThis.__pageforkCapture ??= { orig: null, scroll: null });
     const found = ruleInstances(new Set([id]), G.owner);
-    const inst = found.find(shownNow) ?? found[0];
+    const inst = sampleOf(found);
     if (!inst) return { count: 0 };
     const orig = inst.hasAttribute(REP) ? inst.previousElementSibling : inst;
     let node = null;
