@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 14px sans-serif; width: 1200px; background: #fff; }
+  .Tabs { display: flex; gap: 8px; padding: 8px; }
+  .Tab { padding: 6px 12px; background: rgb(238,238,238); color: #222; text-decoration: none; }
+  .Layout { border: 1px solid rgb(200,200,200); padding: 12px; }
+  .RunRow { display: flex; border-bottom: 1px solid rgb(224,224,224); }
+  .RunCell { width: 200px; display: flex; align-items: center; gap: 6px; padding: 8px 12px; box-sizing: border-box; }
+  .RunTitle { font-weight: 600; }
+  .RunAvatar { width: 20px; height: 20px; border-radius: 50%; background: rgb(225,227,245); font-size: 11px; text-align: center; line-height: 20px; flex-shrink: 0; }
+  .RunChip { display: inline-block; padding: 2px 8px; border-radius: 10px; background: rgb(240,240,240); font-size: 12px; }
+  svg { display: block; width: 22px; height: 22px; font-size: 14px; fill: currentColor; flex-shrink: 0; }
+</style>
+</head>
+<body>
+  <nav class="Tabs"><a class="Tab" href="#a" data-t="tab">One</a><a class="Tab" href="#b" data-t="tab">Two</a><a class="Tab" href="#c" data-t="tab">Three</a><a class="Tab" href="#d" data-t="tab">Four</a></nav>
+  <div class="Layout" data-t="layout">
+    <div class="RunGrid" role="grid">
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-xmark st-fail MuiIcon-root" role="img" data-t="fail" style="color:rgb(211,47,47)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 0</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">A</div><span>user0</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>0m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d0</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 1</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">B</div><span>user1</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>1m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d1</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 2</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">C</div><span>user2</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>2m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d2</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-xmark st-fail MuiIcon-root" role="img" data-t="fail" style="color:rgb(211,47,47)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 3</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">D</div><span>user3</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>3m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d3</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 4</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">E</div><span>user4</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>4m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d4</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 5</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">F</div><span>user5</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>5m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d5</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-xmark st-fail MuiIcon-root" role="img" data-t="fail" style="color:rgb(211,47,47)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 6</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">G</div><span>user6</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>6m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d6</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 7</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">H</div><span>user7</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>7m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d7</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-check st-ok MuiIcon-root" role="img" data-t="ok" style="color:rgb(46,125,50)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 8</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">I</div><span>user8</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>8m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d8</span></div>
+      </div>
+      <div class="RunRow" role="row" data-t="row">
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-circle-xmark st-fail MuiIcon-root" role="img" data-t="fail" style="color:rgb(211,47,47)"><path d="M0 0h10v10z"/></svg><span class="RunTitle" data-t="title">Run 9</span></div>
+        <div class="RunCell" data-t="cell"><div class="RunAvatar" data-t="avatar">J</div><span>user9</span></div>
+        <div class="RunCell" data-t="cell"><span class="RunChip" data-t="chip">tag</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-clock MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>9m</span></div>
+        <div class="RunCell" data-t="cell"><svg class="svg-inline--fa fa-calendar MuiIcon-root" role="img" data-t="grey" style="color:rgb(117,117,117)"><path d="M0 0h10v10z"/><path d="M2 2h5v5z"/></svg><span>d9</span></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

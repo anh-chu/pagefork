@@ -5,7 +5,7 @@
 // must not reference anything outside itself.
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
-// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, weight, fingerprint, selector, sampleHtml, rect }] }, best first: repeated units a designer sees (rows, cards) before small parts; a group of one or two is reported only when it stands out (a filled or bordered control, a form field); transparent, off-page, hidden, loading and bare-text groups and same-box wrappers are left out (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
+// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, weight, fingerprint, selector, sampleHtml, rect }] }, best first: repeated units a designer sees (rows, cards) before small parts; a group of one or two is reported only when it stands out (a filled or bordered control, a form field); transparent, off-page, hidden, loading and bare-text groups and same-box wrappers are left out (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first); Hued svg graphics (status icons) rank higher and small painted atoms inside rows are not parts.
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
 // { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { captureAfter: { id } } -> { count, rect, rendered } | { count: 0 } (read only, apart from scrolling the instance into view; the design export's "after");
@@ -230,6 +230,24 @@ export function pageforkComponents(msg) {
       if (!groups.has(f)) groups.set(f, []);
       groups.get(f).push(e);
     }
+    let canvas = null;
+    const parse = (c) => {
+      const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
+      if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+      const am = /\s*\/\s*([^\s)]+)\s*\)$/.exec(c);
+      const a = !am ? 1 : am[1] === 'none' ? 0 : am[1].endsWith('%') ? parseFloat(am[1]) / 100 : parseFloat(am[1]);
+      canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = '#000';
+      canvas.fillStyle = am ? `${c.slice(0, am.index)})` : c;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+      return [r, g, b, Number.isFinite(a) ? a : 1];
+    };
+    const hued = (c) => {
+      const [r, g, b, a] = parse(c);
+      return a > 0.5 && Math.max(r, g, b) - Math.min(r, g, b) >= 60;
+    };
     // Families: groups that differ only in variable fields (colour, weight, border, padding, optional children) are one
     // cluster when their members share a stable class, or (no class) differ only in colour; the fingerprint holds * where they differ.
     // It is accepted only when exact: no other shown element matches it, so detect's count is what set_component marks.
@@ -274,7 +292,11 @@ export function pageforkComponents(msg) {
             cls = cls ? new Set([...cls].filter((t) => own.has(t))) : own;
             if (!cls.size) break;
           }
-          for (const t of cls) byClass.has(t) ? link(byClass.get(t), f) : byClass.set(t, f);
+          const hk = tagOf(f) === 'svg' ? `|${hued(f.split('|').at(-1))}` : ''; // red and green graphics are a family; grey ones of the same classes are another
+          for (const t0 of cls) {
+            const t = t0 + hk;
+            byClass.has(t) ? link(byClass.get(t), f) : byClass.set(t, f);
+          }
           if (!cls.size) {
             const k = f.split('|').map((x, i) => (i === 22 || i === 23 ? '' : x)).join('|');
             byColour.has(k) ? link(byColour.get(k), f) : byColour.set(k, f);
@@ -307,20 +329,6 @@ export function pageforkComponents(msg) {
     // A strong fill: opaque and saturated, or far from the page background. rgb() is parsed exactly; other colour
     // syntaxes (oklch, lab, color()) take alpha from their "/ a" part and their 8-bit rgb from a canvas with that part
     // removed, so the readback is opaque (no premultiplied alpha) and needs no newer css than the colour itself.
-    let canvas = null;
-    const parse = (c) => {
-      const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
-      if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
-      const am = /\s*\/\s*([^\s)]+)\s*\)$/.exec(c);
-      const a = !am ? 1 : am[1] === 'none' ? 0 : am[1].endsWith('%') ? parseFloat(am[1]) / 100 : parseFloat(am[1]);
-      canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
-      canvas.clearRect(0, 0, 1, 1);
-      canvas.fillStyle = '#000';
-      canvas.fillStyle = am ? `${c.slice(0, am.index)})` : c;
-      canvas.fillRect(0, 0, 1, 1);
-      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
-      return [r, g, b, Number.isFinite(a) ? a : 1];
-    };
     let page = null;
     const strong = (bg) => {
       const [r, g, b, a] = parse(bg);
@@ -356,7 +364,7 @@ export function pageforkComponents(msg) {
       // Fewer than 3 must stand out: a painted control (filled or bordered and clickable) or a form field.
       const field = m[0].matches('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea');
       if (m.length < 3 && !((interactive && weight >= 2) || field)) continue;
-      info.set(f, { m, weight, interactive, unit, area, field, primary: interactive && strong(read.get(m[0]).split('|').at(-2)) });
+      info.set(f, { m, weight, interactive, unit, area, field, hued: tagOf(f) === 'svg' && hued(read.get(m[0]).split('|').at(-1)), primary: interactive && strong(read.get(m[0]).split('|').at(-2)) });
     }
     // Wrappers: when every member of W holds a member of P, in equal numbers, and W's first member has P's box or
     // reaches it through only-children, one of the pair is reported (the inner one when it carries more, else the
@@ -408,9 +416,10 @@ export function pageforkComponents(msg) {
     const partOf = new Set();
     for (const [f, p] of info) {
       const [g] = holders(f, p); // the nearest cluster of the same size; a discarded one demotes nothing
-      if (g !== undefined && !dropped.has(g) && nested(info.get(g), p, false)) partOf.add(f);
+      // a small painted atom (weight 2+ or a hued graphic, under a quarter of its holder) in a big unit is its own component
+      if (g !== undefined && !dropped.has(g) && ((p.weight < 2 && !p.hued) || p.area * 4 >= info.get(g).area) && nested(info.get(g), p, false)) partOf.add(f);
     }
-    const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0) + (v.primary ? 2 : 0) + (v.field ? 1.5 : 0) - (v.m.length < 3 && !v.primary && !v.field ? 2 : 0);
+    const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0) + (v.primary ? 2 : 0) + (v.field ? 1.5 : 0) + (v.hued ? 3 : 0) - (v.m.length < 3 && !v.primary && !v.field ? 2 : 0);
     const big = [...info]
       .filter(([f]) => !dropped.has(f))
       .map(([f, v]) => [f, v.m, score(f, v)])

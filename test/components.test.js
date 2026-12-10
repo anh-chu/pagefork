@@ -1862,3 +1862,113 @@ test('PER-23 review: a modern-syntax body colour with partial alpha ranks like i
   };
   assert.equal(await order('color(srgb 0.066667 0.066667 0.066667 / .4)'), await order('rgba(17,17,17,.4)'));
 });
+
+// ---- small painted atoms and hued graphics (PER-24), on a synthetic run-grid page
+const RUNGRID = readFileSync(new URL('./fixtures/detect-rungrid.html', import.meta.url), 'utf8');
+const ATOM_SHAPES = [['page world', (t, h) => open(t, h)], ['isolated world', (t, h) => iso(t, h)]];
+const memberTags = async (p, c) => [...new Set((await membersOf(p, c)).map((m) => m.t))].sort().join();
+const clusterOf = async (p, r, tags) => {
+  for (const c of r.clusters) if ((await memberTags(p, c)) === tags) return c;
+  return undefined;
+};
+const atomOrder = async (t, html, kinds) => { // data-t kinds ranked, best first
+  const p = await open(t, html);
+  const r = await detectSO(p);
+  const out = [];
+  for (const c of r.clusters) out.push((await memberTags(p, c)).split(',')[0]);
+  return kinds.map((k) => out.indexOf(k));
+};
+
+for (const [label, harness] of ATOM_SHAPES) {
+  test(`PER-24: avatars and red/green status icons rank high; greys are apart; a text part stays a part (${label})`, { skip }, async (t) => {
+    const p = await harness(t, RUNGRID);
+    const r = await detectSO(p);
+    const avatar = await clusterOf(p, r, 'avatar');
+    const status = await clusterOf(p, r, 'fail,ok');
+    const grey = await clusterOf(p, r, 'grey');
+    const tab = await clusterOf(p, r, 'tab');
+    const title = await clusterOf(p, r, 'title');
+    for (const [k, c] of Object.entries({ avatar, status, grey, tab, title })) assert.ok(c, `${k} is a cluster`);
+    const at = (c) => r.clusters.indexOf(c);
+    assert.equal(avatar.count, 10);
+    assert.equal(status.count, 10);
+    assert.equal(grey.count, 20);
+    assert.ok(status.fingerprint.split('|')[23] === '*', 'the status family has * in color');
+    assert.ok(at(avatar) < 5 && at(avatar) < at(tab), `avatar ${at(avatar)} in the top 5, above the tabs ${at(tab)}`);
+    assert.ok(at(status) < 6 && at(status) < at(grey), `status ${at(status)} in the top 6, above the greys ${at(grey)}`);
+    assert.ok(at(title) > at(grey), 'a weight-1 text part is still ranked as a part');
+    assert.ok(!r.clusters.some((c) => c.name === 'Layout'), 'the singleton layout box is left out');
+  });
+}
+
+test('PER-24: set_component with the status family marks exactly the red and green icons', { skip }, async (t) => {
+  const p = await iso(t, RUNGRID);
+  const status = await clusterOf(p, await detectSO(p), 'fail,ok');
+  const r = await p.run({ sync: [fpRule(status.fingerprint)] });
+  assert.equal(r.count, 10);
+  const tags = await p.page.evaluate(() => [...new Set([...document.querySelectorAll('[data-pagefork-c]')].map((e) => e.dataset.t))].sort().join());
+  assert.equal(tags, 'fail,ok');
+});
+
+test('PER-24: names and ids are the same in the page and isolated worlds on the run grid', { skip }, async (t) => {
+  assert.deepEqual(listOf(await detectSO(await open(t, RUNGRID))), listOf(await detectSO(await iso(t, RUNGRID))));
+});
+
+test('PER-24: restyling, reshaping and outlining each cluster leaves detect\'s order unchanged on the run grid', { skip }, async (t) => {
+  const p = await iso(t, RUNGRID);
+  const list = async () => listOf(await detectSO(p));
+  const base = await list();
+  const clusters = (await detectSO(p)).clusters;
+  await p.page.addStyleTag({ content: '[data-pagefork-c="x"]{padding:23px!important;font-size:31px!important;background:rgb(1,2,3)!important;width:1px!important;height:1px!important;opacity:0!important;position:relative!important;left:-99999px!important;top:-99999px!important}' });
+  for (const c of clusters) {
+    await p.run({ sync: [fpRule(c.fingerprint, { name: 'x' })] });
+    await p.frames(2);
+    assert.deepEqual(await list(), base, `restyle ${c.name}`);
+  }
+  for (const position of ['before', 'after', 'prepend', 'append']) {
+    for (const c of clusters) {
+      await p.run({ sync: [fpRule(c.fingerprint, { level: 'reshape', position, template: '<i>+</i>' })] });
+      await p.frames(2);
+      assert.deepEqual(await list(), base, `${position} ${c.name}`);
+    }
+  }
+  await p.run({ sync: [] });
+  await p.run({ outline: { fingerprint: clusters[0].fingerprint } });
+  assert.deepEqual(await list(), base);
+});
+
+test('PER-24 R1: a graphic is hued at chroma 60 and alpha above 0.5, in rgb and in oklch; grey and black are not', { skip }, async (t) => {
+  const page = (colour) => `<!doctype html><style>body{margin:0}svg{display:block;width:22px;height:22px;fill:currentColor}.Ref{display:inline-block;width:60px;height:20px;background:rgb(235,235,235)}</style>${`<svg class="Icn" role="img" style="color:${colour}"><path d="M0 0h9v9z"/></svg>`.repeat(3)}${'<span class="Ref">ref</span>'.repeat(3)}`;
+  const rank = async (colour) => {
+    const p = await open(t, page(colour));
+    const r = await detectSO(p);
+    const kinds = r.clusters.map((c) => (c.fingerprint.startsWith('svg|') ? 'svg' : 'ref'));
+    return kinds.indexOf('svg') < kinds.indexOf('ref');
+  };
+  for (const c of ['rgb(100,100,160)', 'rgba(255,0,0,0.51)', 'oklch(0.6 0.2 25)']) assert.equal(await rank(c), true, `${c} is hued`);
+  for (const c of ['rgb(100,100,159)', 'rgba(255,0,0,0.5)', 'oklch(0.6 0.2 25 / 0.5)', 'oklch(0.6 0 0)', 'rgb(0,0,0)']) assert.equal(await rank(c), false, `${c} is not hued`);
+});
+
+test('PER-24 R3: a 20px dot is a part when it covers a quarter of its row or more, an atom when it covers less', { skip }, async (t) => {
+  const page = (w) => `<!doctype html><style>body{margin:0}.Row{box-sizing:border-box;height:20px;width:${w}px;border:1px solid rgb(200,200,200);display:flex}.Dot{width:20px;height:20px;border-radius:50%;background:rgb(225,227,245);flex-shrink:0}.Ref{display:inline-block;width:30px;height:20px;background:rgb(235,235,235)}</style>${`<div class="Row"><span class="Dot"></span><i>a</i></div>`.repeat(4)}${'<b class="Ref"></b>'.repeat(4)}`;
+  const dotAboveRef = async (w) => {
+    const p = await open(t, page(w));
+    const r = await detectSO(p);
+    const at = (name) => r.clusters.findIndex((c) => c.name === name);
+    assert.ok(at('Dot') >= 0 && at('Ref') >= 0, 'both are clusters');
+    return at('Dot') < at('Ref');
+  };
+  assert.equal(await dotAboveRef(80), false, 'at 400 x 4 >= 1600 the dot is a part');
+  assert.equal(await dotAboveRef(81), true, 'under a quarter it is not');
+});
+
+test('PER-24: 10,000 svg graphics sharing a class, each in its own colour, are detected within 1.5 s in rgb and in oklch', { skip }, async (t) => {
+  for (const syntax of ['rgb', 'oklch']) {
+    let html = '<!doctype html><style>svg{width:20px;height:20px;fill:currentColor}</style><body>';
+    for (let i = 0; i < 5000; i++) html += `<svg class="Icon-root" role="img" style="color:${syntax === 'rgb' ? `rgb(${i % 256},${Math.floor(i / 256)},160)` : `oklch(0.6 0.2 ${i % 360})`}"><path d="M0 0h9v9z"/></svg>`;
+    const p = await open(t, html);
+    const ms = await p.page.evaluate(([fn, m]) => { const s = performance.now(); globalThis.eval(`(${fn})`)(m); return performance.now() - s; }, [pageforkComponents.toString(), { detect: { limit: 30 } }]);
+    console.log(`# detect on 10,000 svg elements (${syntax}): ${ms.toFixed(0)} ms`);
+    assert.ok(ms < 1500, `${syntax} ${ms}`);
+  }
+});
