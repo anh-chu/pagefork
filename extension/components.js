@@ -254,7 +254,16 @@ export function pageforkComponents(msg) {
       for (const fs of lists.values()) {
         if (fs.length < 2) continue;
         const up = new Map(fs.map((f) => [f, f]));
-        const find = (f) => (up.get(f) === f ? f : find(up.get(f)));
+        const find = (f) => {
+          let r = f;
+          while (up.get(r) !== r) r = up.get(r);
+          for (let x = f; x !== r; ) { // path compression: 10,000 chained fills must not cost n^2
+            const next = up.get(x);
+            up.set(x, r);
+            x = next;
+          }
+          return r;
+        };
         const link = (a, b) => up.set(find(a), find(b));
         const byClass = new Map();
         const byColour = new Map();
@@ -296,19 +305,22 @@ export function pageforkComponents(msg) {
     // list unit (members sharing a parent, structure inside, median area of 400px² or more).
     const SKELETON = /skeleton|shimmer|placeholder|loading/i;
     // A strong fill: opaque and saturated, or far from the page background. rgb() is parsed exactly; other colour
-    // syntaxes (oklch, lab, color()) take their rgb from a canvas and their alpha from the string (a canvas rounds alpha to 8 bits).
+    // syntaxes (oklch, lab, color(), alpha none) take their opaque 8-bit rgb from a canvas through relative colour syntax, which
+    // avoids the canvas's alpha-premultiplied readback, and whether alpha is over one half from a second read (alpha is 1 or 0 then).
     let canvas = null;
     const parse = (c) => {
       const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
       if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
       canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
-      canvas.clearRect(0, 0, 1, 1);
-      canvas.fillStyle = '#000';
-      canvas.fillStyle = c;
-      canvas.fillRect(0, 0, 1, 1);
-      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
-      const al = /\/\s*([\d.]+)(%?)\s*\)$/.exec(c);
-      return [r, g, b, al ? (al[2] ? +al[1] / 100 : +al[1]) : 1];
+      const px = (fill) => {
+        canvas.clearRect(0, 0, 1, 1);
+        canvas.fillStyle = '#000';
+        canvas.fillStyle = fill;
+        canvas.fillRect(0, 0, 1, 1);
+        return canvas.getImageData(0, 0, 1, 1).data;
+      };
+      const [r, g, b] = px(`rgb(from ${c} r g b / 1)`);
+      return [r, g, b, px(`rgb(from ${c} calc(sign(alpha - 0.5) * 255) 0 0)`)[0] ? 1 : 0];
     };
     let page = null;
     const strong = (bg) => {
@@ -321,6 +333,7 @@ export function pageforkComponents(msg) {
       const lum = (x, y, z) => (0.2126 * x + 0.7152 * y + 0.0722 * z) / 255;
       return Math.max(r, g, b) - Math.min(r, g, b) >= 60 || Math.abs(lum(r, g, b) - lum(...page)) >= 0.5;
     };
+    // background-color is the second field from the end: a literal | in the tag, role or child tags shifts the fields before it
     const info = new Map();
     for (const [f, m] of groups) {
       if (m.length < minCount) continue;
@@ -344,7 +357,7 @@ export function pageforkComponents(msg) {
       // Fewer than 3 must stand out: a painted control (filled or bordered and clickable) or a form field.
       const field = m[0].matches('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea');
       if (m.length < 3 && !((interactive && weight >= 2) || field)) continue;
-      info.set(f, { m, weight, interactive, unit, area, field, primary: interactive && strong(read.get(m[0]).split('|')[22] ?? '') });
+      info.set(f, { m, weight, interactive, unit, area, field, primary: interactive && strong(read.get(m[0]).split('|').at(-2)) });
     }
     // Wrappers: when every member of W holds a member of P, in equal numbers, and W's first member has P's box or
     // reaches it through only-children, one of the pair is reported (the inner one when it carries more, else the

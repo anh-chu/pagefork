@@ -1748,6 +1748,27 @@ test('PER-23 R2: strong fills, by chroma, by distance from the page background, 
   assert.equal(await strong('rgb(17,17,17)', 'background:transparent'), true, 'a transparent body counts as white');
 });
 
+test('PER-23 R2: colour syntaxes at the alpha and chroma boundaries rank as their rgb() equivalents', { skip }, async (t) => {
+  const small = async (bg) => {
+    const p = await pageOf(t, `<a href="#w" style="display:inline-block;padding:10px 20px;background:#e6e6e6;color:#000;border-radius:4px" data-t="w">w</a><a href="#s" style="display:inline-block;padding:6px 10px;background:${bg};color:#fff;border-radius:4px" data-t="s">go</a>`);
+    return (await tagsOf(p, (await detectSO(p)).clusters[0])).includes('s');
+  };
+  assert.equal(await small('color(srgb 0.1 0.1 0.1 / none)'), false, 'alpha none is alpha 0');
+  assert.equal(await small('color(srgb 0.7059 0.470588 0.470588 / .52)'), true, 'chroma 60 at alpha .52 (premultiplied readback gives 59)');
+  assert.equal(await small('rgb(180 120 120 / .52)'), true, 'the same in rgb()');
+  assert.equal(await small('color(srgb 0.1 0.1 0.1 / 0.5)'), false, 'alpha .5 is not above .5');
+  assert.equal(await small('color(srgb 0.1 0.1 0.1 / 0.52)'), true);
+});
+
+test('PER-23 R2: a literal | in the tag does not shift the background read', { skip }, async (t) => {
+  const body = (tag) => `<button style="padding:10px 20px;background:#e6e6e6;color:#000;border-radius:4px;border:0" data-t="w">w</button><${tag} tabindex="0" style="display:inline-block;padding:6px 10px;background:#e6e6e6;color:#000;border-radius:4px;border:0" data-t="s">go</${tag}>`;
+  for (const tag of ['button', 'x|y']) {
+    const p = await pageOf(t, body(tag));
+    const r = await detectSO(p);
+    assert.equal((await tagsOf(p, r.clusters[0])).includes('w'), true, `${tag}: the larger weak button ranks first`);
+  }
+});
+
 test('PER-23 R4: form fields are named SearchField, Select or TextField; hidden, checkbox and radio singletons are not reported', { skip }, async (t) => {
   const field = '<select style="margin:4px"><option>a</option></select><textarea style="margin:4px"></textarea><input type="email" style="margin:4px"><input aria-label="Search" style="margin:4px;padding:9px"><input type="hidden"><input type="checkbox"><input type="radio">';
   const r = await detectSO(await pageOf(t, field));
@@ -1828,7 +1849,7 @@ test('PER-23: 10,000 elements are detected within 1.5 s at the default minCount,
   let rows = '<!doctype html><body>';
   for (let i = 0; i < 1000; i++) rows += `<div style="padding:${i % 7}px;background:#eee"><a href="#r${i}" style="padding:2px">a</a><span style="background:#ddd;padding:1px">x</span><span>y</span><i>1</i><i>2</i><b>3</b><b>4</b><em>5</em><em>6</em></div>`;
   let btns = '<!doctype html><body>';
-  for (let i = 0; i < 10000; i++) btns += `<button style="padding:4px;background:rgb(${i % 256},${(i * 7) % 256},${(i * 13) % 256})">b</button>`;
+  for (let i = 0; i < 10000; i++) btns += `<button style="padding:4px;background:rgb(${i % 256},${Math.floor(i / 256)},160)">b</button>`; // every fill distinct: an RGB triple that repeats would hide a quadratic family merge
   const [a, b] = [await time(rows, { detect: { limit: 30 } }), await time(btns, { detect: { limit: 30 } })];
   console.log(`# default minCount: ${a.toFixed(0)} ms on 10,000 elements; ${b.toFixed(0)} ms on 10,000 distinct filled buttons`);
   assert.ok(a < 1500 && b < 1500, `${a} ${b}`);
