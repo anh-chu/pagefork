@@ -365,7 +365,7 @@ export function pageforkComponents(msg) {
         const n = pascal(words(v.split(/[/:]/).filter(Boolean).at(-1) ?? '').filter((w) => !/\d/.test(w)));
         if (n) return n;
       }
-      const shared = [...first.classList].filter((t) => members.every((m) => m.classList.contains(t)) && stableToken(t) && !UTILITY.test(t));
+      const shared = [...first.classList].filter((t) => members.every((m) => m.classList.contains(t)) && stableToken(t.split('__')[0]) && !UTILITY.test(t)); // name__hash: the hash is cut, so only the name must be stable
       for (const t of [...shared.filter((c) => c.endsWith('-root')).slice(-1), ...shared]) {
         const n = fromToken(t);
         if (n) return n;
