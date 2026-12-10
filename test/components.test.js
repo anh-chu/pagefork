@@ -1854,3 +1854,11 @@ test('PER-23: 10,000 elements are detected within 1.5 s at the default minCount,
   console.log(`# default minCount: ${a.toFixed(0)} ms on 10,000 elements; ${b.toFixed(0)} ms on 10,000 distinct filled buttons`);
   assert.ok(a < 1500 && b < 1500, `${a} ${b}`);
 });
+
+test('PER-23 review: a modern-syntax body colour with partial alpha ranks like its rgba() equal; no sign() needed', { skip }, async (t) => {
+  const order = async (body) => {
+    const p = await open(t, `<!doctype html><style>body{margin:0;background:${body}}button{border:0;border-radius:4px}</style><button style="padding:10px 20px;background:#888">Large</button><button style="padding:6px 10px;background:#111;color:#fff">Small</button>`);
+    return (await p.run({ detect: { minCount: 1, limit: 30 } })).clusters.map((c) => c.sampleHtml.includes('Large') ? 'L' : c.sampleHtml.includes('Small') ? 'S' : '').filter(Boolean).join('');
+  };
+  assert.equal(await order('color(srgb 0.066667 0.066667 0.066667 / .4)'), await order('rgba(17,17,17,.4)'));
+});

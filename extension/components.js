@@ -305,22 +305,21 @@ export function pageforkComponents(msg) {
     // list unit (members sharing a parent, structure inside, median area of 400px² or more).
     const SKELETON = /skeleton|shimmer|placeholder|loading/i;
     // A strong fill: opaque and saturated, or far from the page background. rgb() is parsed exactly; other colour
-    // syntaxes (oklch, lab, color(), alpha none) take their opaque 8-bit rgb from a canvas through relative colour syntax, which
-    // avoids the canvas's alpha-premultiplied readback, and whether alpha is over one half from a second read (alpha is 1 or 0 then).
+    // syntaxes (oklch, lab, color()) take alpha from their "/ a" part and their 8-bit rgb from a canvas with that part
+    // removed, so the readback is opaque (no premultiplied alpha) and needs no newer css than the colour itself.
     let canvas = null;
     const parse = (c) => {
       const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
       if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+      const am = /\s*\/\s*([^\s)]+)\s*\)$/.exec(c);
+      const a = !am ? 1 : am[1] === 'none' ? 0 : am[1].endsWith('%') ? parseFloat(am[1]) / 100 : parseFloat(am[1]);
       canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
-      const px = (fill) => {
-        canvas.clearRect(0, 0, 1, 1);
-        canvas.fillStyle = '#000';
-        canvas.fillStyle = fill;
-        canvas.fillRect(0, 0, 1, 1);
-        return canvas.getImageData(0, 0, 1, 1).data;
-      };
-      const [r, g, b] = px(`rgb(from ${c} r g b / 1)`);
-      return [r, g, b, px(`rgb(from ${c} calc(sign(alpha - 0.5) * 255) 0 0)`)[0] ? 1 : 0];
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = '#000';
+      canvas.fillStyle = am ? `${c.slice(0, am.index)})` : c;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+      return [r, g, b, Number.isFinite(a) ? a : 1];
     };
     let page = null;
     const strong = (bg) => {
