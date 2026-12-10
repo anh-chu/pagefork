@@ -700,7 +700,7 @@ for (const [label, harness] of [['page world', (t) => open(t, DETECT)], ['isolat
     await p.page.evaluate(() => window.render());
     const again = await p.run({ detect: { minCount: 3 } });
     assert.deepEqual(clustersOf(again), clustersOf(r), 'same ids and counts after a re-render');
-    assert.deepEqual([btn.name, card.name, badge.name], ['Button', 'Div', 'Span']);
+    assert.deepEqual([btn.name, card.name, badge.name], ['Button', 'Box', 'Text']);
     const two = await p.run({ detect: { minCount: 2 } });
     assert.equal(kind(two, 'em').count, 2);
     assert.match(btn.sampleHtml, /^<button/);
@@ -747,7 +747,7 @@ test('R2: 10,000 elements are detected within 1.5 s; limit cuts to the largest c
   assert.ok(ms < 1500, `${ms} ms`);
   const two = await p.run({ detect: { minCount: 3, limit: 2 } });
   assert.equal(two.clusters.length, 2);
-  assert.ok(two.clusters[0].weight > two.clusters[1].weight || (two.clusters[0].weight === two.clusters[1].weight && two.clusters[0].count >= two.clusters[1].count), 'ordered by weight, then count');
+  assert.deepEqual(two.clusters.map((c) => c.id), r.clusters.slice(0, 2).map((c) => c.id), 'limit cuts after the score sort');
   const sample = r.clusters.find((c) => c.fingerprint.startsWith('div|') && c.sampleHtml.includes('class="big"'));
   assert.ok(sample, 'the bordered .big div has visual weight, so it is reported');
   assert.equal(sample.sampleHtml.length, 2000);
@@ -767,7 +767,7 @@ test('selector derivation: a tag path that matches exactly the members is return
   const clusters = (await q.run({ detect: { minCount: 3 } })).clusters.filter((c) => c.fingerprint.startsWith('span|'));
   assert.equal(clusters.length, 2);
   assert.deepEqual(clusters.map((c) => c.selector), [null, null]);
-  assert.deepEqual(clusters.map((c) => c.name), ['Span', 'Span-2']);
+  assert.deepEqual(clusters.map((c) => c.name), ['Text', 'Text-2']);
 });
 
 for (const level of ['restyle', 'reshape', 'replace']) {
@@ -1165,17 +1165,13 @@ const kindOf = (c) => /^<[^>]*data-t="([^"]+)"/.exec(c.sampleHtml)?.[1];
 const rankOf = (r, k) => r.clusters.findIndex((c) => kindOf(c) === k);
 const detectAll = (p) => p.run({ detect: { minCount: 3, limit: 100 } });
 
-test('R1: chip, both pills and the action buttons rank high; no svg descendants; no weightless wrappers; weight then count', { skip }, async (t) => {
+test('R1: chip, both pills and the action buttons rank high; no svg descendants; no weightless wrappers', { skip }, async (t) => {
   const p = await open(t, MUI);
   const r = await detectAll(p);
   console.log(`# ranks: chip ${rankOf(r, 'chip')}, pill-flaky ${rankOf(r, 'pill-flaky')}, pill-fail ${rankOf(r, 'pill-fail')}, action ${rankOf(r, 'action')}`);
   for (const k of ['chip', 'pill-flaky', 'pill-fail']) assert.ok(rankOf(r, k) >= 0 && rankOf(r, k) < 5, `${k} in the top 5 (rank ${rankOf(r, k)})`);
   assert.ok(rankOf(r, 'action') >= 0 && rankOf(r, 'action') < 8, `actions in the top 8 (rank ${rankOf(r, 'action')}); the record lets R1 give way to 8`);
   assert.ok(!r.clusters.some((c) => c.fingerprint.startsWith('path|')), 'no path cluster');
-  for (let i = 1; i < r.clusters.length; i++) {
-    const [a, b] = [r.clusters[i - 1], r.clusters[i]];
-    assert.ok(a.weight > b.weight || (a.weight === b.weight && a.count >= b.count), `order at ${i}`);
-  }
   for (const c of r.clusters) {
     assert.equal(typeof c.weight, 'number');
     await p.run({ outline: { fingerprint: c.fingerprint } });
@@ -1238,10 +1234,10 @@ test('stableToken and names: derived inside the serialised function', { skip }, 
   for (const s of stable) assert.ok((await detectNames(s))[0][1]?.includes(`.${s}`), `${s} is stable`);
   for (const s of hashed) assert.ok(!((await detectNames(s))[0][1] ?? '').includes('.'), `${s} is hashed: no class selector`);
   assert.equal((await detectNames('MuiChip-root'))[0][0], 'Chip');
-  assert.equal((await detectNames('btn btn-primary'))[0][0], 'BtnPrimary');
+  assert.equal((await detectNames('btn btn-primary'))[0][0], 'Btn');
   assert.equal((await detectNames('css-abc12', 'role="button"'))[0][0], 'Button');
   assert.equal((await detectNames('css-abc12', 'role="gridcell"'))[0][0], 'Gridcell');
-  assert.equal((await detectNames('css-abc12'))[0][0], 'Div');
+  assert.equal((await detectNames('css-abc12'))[0][0], 'Box');
   const long = `Long${'Abc'.repeat(20)}`;
   const nm = (await detectNames(long))[0][0];
   assert.ok(nm.length <= 36 && `${nm}-12`.length <= 40);
@@ -1253,10 +1249,11 @@ test('direct text: only non-blank own text counts as weight', { skip }, async (t
     await p.page.evaluate((h) => { document.getElementById('a').innerHTML = h; }, inner);
     return (await p.run({ detect: { minCount: 3 } })).clusters.filter((c) => c.fingerprint.startsWith('div|')).length;
   };
-  assert.equal(await names('<div> </div>'.repeat(3)), 0, 'U+00A0 alone');
+  assert.equal(await names('<div>\u00a0</div>'.repeat(3)), 0, 'U+00A0 alone');
   assert.equal(await names('<div> \n</div>'.repeat(3)), 0, 'spaces and a newline');
   assert.equal(await names('<div><b>text</b></div>'.repeat(3)), 0, 'text in a child does not count for the parent');
-  assert.equal(await names('<div>text</div>'.repeat(3)), 1, 'own text counts');
+  assert.equal(await names('<div class="txt">text</div>'.repeat(3)), 1, 'own text counts');
+  assert.equal(await names('<div>text</div>'.repeat(3)), 0, 'bare text without class is not reported');
 });
 
 test('detect output is identical with component css on marked members and with the panel outline', { skip }, async (t) => {
@@ -1361,4 +1358,143 @@ test('R4 timing: scoped tries stay cheap on 9k elements and 100 span kinds', { s
   const ms = Date.now() - t0;
   console.log(`# scoped timing: ${r.clusters.length} clusters in ${ms} ms`);
   assert.ok(ms < 1500, `${ms} ms`);
+});
+
+// ---- detect ranking, gates, wrappers and names (PER-21), on a synthetic page
+const RANK = readFileSync(new URL('./fixtures/detect-rank.html', import.meta.url), 'utf8');
+// what a cluster's members are: the data-t tags, boxes and classes of the elements the outline marks
+const membersOf = async (p, c) => {
+  await p.run({ outline: { fingerprint: c.fingerprint } });
+  const m = await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-o]')].map((e) => { const r = e.getBoundingClientRect(); return { t: e.dataset.t ?? '', w: r.width, h: r.height, cls: e.getAttribute('class') ?? '', busy: Boolean(e.closest('[aria-busy="true"]')), text: e.textContent.trim() }; }));
+  await p.run({ outline: null });
+  return m;
+};
+const detectRank = (p) => p.run({ detect: { minCount: 3, limit: 100 } });
+const listOf = (r) => r.clusters.map((c) => `${c.id}:${c.name}`);
+
+for (const [label, harness] of [['page world', (t) => open(t, RANK)], ['isolated world', (t) => iso(t, RANK)]]) {
+  test(`PER-21: row units and cards rank in the top 3; hidden, loading and bare-text groups and one of each wrapper pair are left out (${label})`, { skip }, async (t) => {
+    const p = await harness(t);
+    const r = await detectRank(p);
+    const tag = async (c) => (await membersOf(p, c))[0]?.t;
+    const top = [];
+    for (const c of r.clusters.slice(0, 3)) top.push(await tag(c));
+    assert.ok(top.includes('card') && top.includes('row'), `top 3 are ${top}`);
+    const seen = [];
+    for (const c of r.clusters) {
+      const m = await membersOf(p, c);
+      seen.push(...m.map((x) => x.t));
+      assert.ok(m.filter((x) => x.w <= 2 || x.h <= 2).length * 2 <= m.length, `${c.name}: tiny members`);
+      assert.ok(!m.some((x) => /skeleton|shimmer|placeholder|loading/i.test(x.cls) || x.busy), `${c.name}: loading placeholders`);
+      assert.ok(!(m.every((x) => x.t === 'bare')), `${c.name}: bare text`);
+    }
+    for (const k of ['skel', 'busy', 'bare']) assert.ok(!seen.includes(k), `${k} is not reported`);
+    // wrapper pairs: nav li > a, and MUI cell > text
+    assert.ok(seen.includes('navlink') && !seen.includes('navli'), 'the link is kept: it is interactive');
+    assert.ok(seen.includes('gcell') !== seen.includes('gtext'), 'one of the grid cell and its text');
+    const names = r.clusters.map((c) => c.name);
+    for (const n of ['Row', 'Card', 'TimelineItem', 'TimelineBadge', 'TimelineBody', 'DataGridCell', 'DataGridRow']) assert.ok(names.includes(n), `${n} in ${names}`);
+    assert.ok(names.includes('Link'), 'nav a is a Link');
+    for (const n of names) {
+      assert.match(n, /^[A-Za-z0-9_-]{1,36}(-\d+)?$/);
+      assert.ok(!/7fP|aBc/.test(n), `${n} has no hash`);
+    }
+  });
+}
+
+test('PER-21: names are the same in the page and isolated worlds', { skip }, async (t) => {
+  const a = await detectRank(await open(t, RANK));
+  const b = await detectRank(await iso(t, RANK));
+  assert.deepEqual(a.clusters.map((c) => [c.id, c.name, c.count]), b.clusters.map((c) => [c.id, c.name, c.count]));
+});
+
+test('PER-21: restyling or reshaping a cluster in turn leaves detect\'s id:name order unchanged; so does the outline', { skip }, async (t) => {
+  const p = await iso(t, RANK);
+  const base = listOf(await detectRank(p));
+  const clusters = (await detectRank(p)).clusters;
+  await p.page.addStyleTag({ content: '[data-pagefork-c="x"]{padding:23px!important;font-size:31px!important;background:rgb(1,2,3)!important;width:1px!important;height:1px!important}' });
+  for (const c of clusters) {
+    await p.run({ sync: [fpRule(c.fingerprint, { name: 'x' })] });
+    await p.frames(2);
+    assert.deepEqual(listOf(await detectRank(p)), base, `restyle ${c.name}`);
+  }
+  for (const position of ['before', 'after', 'prepend', 'append']) {
+    for (const c of clusters) {
+      await p.run({ sync: [fpRule(c.fingerprint, { level: 'reshape', position, template: '<i>+</i>' })] });
+      await p.frames(2);
+      assert.deepEqual(listOf(await detectRank(p)), base, `${position} ${c.name}`);
+    }
+  }
+  await p.run({ sync: [] });
+  await p.run({ outline: { fingerprint: clusters[0].fingerprint } });
+  assert.deepEqual((await detectRank(p)).clusters.map((c) => [c.id, c.name, c.count, c.weight]), clusters.map((c) => [c.id, c.name, c.count, c.weight]));
+});
+
+test('PER-21: a class token becomes a name: hashes, library prefixes, repeats and a trailing root are cut', { skip }, async (t) => {
+  const names = async (cls, attrs = '') => {
+    const p = await open(t, `<!doctype html><style>div{display:block;padding:9px;background:#eee}</style>${`<div class="${cls}" ${attrs}>x</div>`.repeat(3)}`);
+    return (await p.run({ detect: { minCount: 3 } })).clusters[0].name;
+  };
+  assert.equal(await names('prc-Block-Part-7fP-n'), 'BlockPart');
+  assert.equal(await names('Timeline-TimelineBadge'), 'TimelineBadge');
+  assert.equal(await names('MuiDataGrid-cell'), 'DataGridCell');
+  assert.equal(await names('MuiLink-root MuiTypography-root'), 'Typography');
+  assert.equal(await names('Name__x9'), 'Name');
+  assert.equal(await names('lAb7VG_root'), 'Box');
+  assert.equal(await names('x', 'data-testid="list/row-12"'), 'Row');
+  assert.equal(await names('x', 'data-component="Foo/Bar-Baz"'), 'BarBaz');
+  assert.ok((await names(`Long${'Abc'.repeat(20)}`)).length <= 36);
+});
+
+// ---- PER-21 review blockers: wrappers, demotion, median, names
+const pageOf = (t, body) => open(t, `<!doctype html><style>body{margin:0}*{box-sizing:border-box}</style>${body}`);
+const namesOf = async (p, minCount = 3) => (await p.run({ detect: { minCount, limit: 100 } })).clusters.map((c) => c.name);
+const wrap = 'style="position:relative;width:100px;height:30px;background:#eee;border-radius:4px;margin:4px"';
+const fill = (x, extra = '') => `<span class="${x}" style="position:absolute;left:0;top:0;width:100px;height:30px;${extra}">t</span>`;
+
+test('PER-21 blocker 1: a wrapper cluster whose members do not each hold a part is not paired with it', { skip }, async (t) => {
+  const part = (c) => fill('Part', c);
+  const p = await pageOf(t, `<div class="Wrapper" ${wrap}>${part('')}${part('')}</div><div class="Wrapper" ${wrap}>${part('')}${fill('Filler', 'color:red')}</div><div class="Wrapper" ${wrap}>${fill('Filler', 'color:red')}${fill('Filler', 'color:red')}</div>`);
+  const names = await namesOf(p);
+  assert.ok(names.includes('Wrapper') && names.includes('Part'), `${names}`);
+});
+
+test('PER-21 blocker 2: a nearer cluster with another count does not hide a wrapper pair', { skip }, async (t) => {
+  const mid = (pad) => `<div class="Middle" role="group" ${pad ? '' : 'style="width:100px;height:30px"'}><a href="#" class="Part" style="display:block;${pad ? 'padding:5px' : ''}">x</a></div>`;
+  const w = `<div class="Wrapper" style="width:120px;height:50px;padding:10px;background:#eee;border-radius:4px;margin:4px">${mid(false)}</div>`;
+  const p = await pageOf(t, w.repeat(3) + mid(true));
+  const names = await namesOf(p);
+  assert.ok(names.includes('Wrapper') !== names.includes('Part'), `one of the pair: ${names}`);
+});
+
+test('PER-21 blocker 3: a discarded wrapper does not demote its part', { skip }, async (t) => {
+  const w = '<div class="Wrapper" style="position:relative;width:100px;height:60px;background:#eee;border-radius:4px;margin:4px"><button class="Winner" style="position:absolute;left:0;top:0;width:100px;height:60px;border:0;background:#ccc;border-radius:4px"></button><span class="Part" style="position:absolute;left:5px;top:5px;width:30px;height:20px;background:#ccd;border-radius:3px"></span></div>';
+  const ctl = (i) => `<span class="Control" style="display:inline-block;width:30px;height:20px;padding:${i}px;background:#ccd;border-radius:3px"></span>`;
+  const p = await pageOf(t, w.repeat(3) + ctl(1) + ctl(1) + ctl(1));
+  const names = await namesOf(p);
+  assert.ok(names.indexOf('Part') >= 0 && names.indexOf('Part') < names.indexOf('Control'), `${names}`);
+});
+
+test('PER-21 blocker 4: an even-sized group uses the true median for the list-unit gate', { skip }, async (t) => {
+  const tile = (w) => `<div style="display:inline-block;height:10px;width:${w}px"><i></i><i></i></div>`;
+  const p = await pageOf(t, tile(10) + tile(60));
+  assert.deepEqual(await namesOf(p, 2), []);
+});
+
+test('PER-21 blocker 5/6/7: mixed-case hashes, Mui- prefixes, utility digits and long repeats', { skip }, async (t) => {
+  const group = (cls, color = '') => `<div class="${cls}" style="padding:9px;background:#eee;${color}">x</div>`.repeat(3);
+  assert.deepEqual(await namesOf(await pageOf(t, group('aBcDeF_Card'))), ['Card']);
+  assert.deepEqual(await namesOf(await pageOf(t, group('Mui-Card-root'))), ['Card']);
+  const b = (cls) => `<button class="${cls}">x</button>`.repeat(3);
+  assert.deepEqual(await namesOf(await pageOf(t, b('tabular-nums'))), ['Button']);
+  const long = `Long${'Abc'.repeat(20)}`;
+  const names = await namesOf(await pageOf(t, group(long) + group(long, 'color:red')));
+  assert.equal(names.length, 2);
+  for (const n of names) assert.match(n, /^[A-Za-z0-9_-]{1,36}$/);
+  assert.equal(names[1].endsWith('-2'), true);
+  // an acronym is not a hash; two long bases cut to the same prefix still get different names
+  assert.deepEqual(await namesOf(await pageOf(t, group('HTTP_Card'))), ['HttpCard']);
+  const pre = `Card${'a'.repeat(30)}`;
+  const four = await namesOf(await pageOf(t, [['Xx', 'red', 'blue'], ['Yy', 'green', 'purple']].map(([e, a, b]) => group(pre + e, `color:${a}`) + group(pre + e, `color:${b}`)).join('')));
+  assert.equal(new Set(four).size, 4, four.join());
 });
