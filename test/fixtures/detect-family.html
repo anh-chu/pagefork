@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Detect families fixture (synthetic)</title>
+<style>
+  body{margin:0;font:14px sans-serif}
+  *{box-sizing:border-box}
+  .Label{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;color:rgb(255,255,255)}
+  .Label.red{background:rgb(200,40,40)}
+  .Label.green{background:rgb(40,160,60)}
+  .Label.blue{background:rgb(40,80,200)}
+  .Tab{display:inline-block;padding:6px 12px;border:0;border-bottom:2px solid transparent;background:transparent;font-size:14px;color:rgb(60,60,60);font-weight:400}
+  .Tab.sel{font-weight:700;color:rgb(0,60,200)}
+  .IssueRow{display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid rgb(220,220,220);font-size:13px}
+  .IssueRow em{padding:1px 6px;font-style:normal;background:rgb(255,230,150)}
+  .Cell{display:block;padding:4px;border:1px solid rgb(200,200,200);font-size:11px}
+  .Cell.wide{padding:8px}
+  .Btn{display:inline-block;padding:4px 10px;border:1px solid rgb(100,100,100);border-radius:3px;background:rgb(240,240,240);font-size:12px}
+  .Btn.big{font-size:18px}
+  p a{font-size:15px}
+</style>
+<section id="chips"><span class="Label red">bug</span> <span class="Label red">bug</span> <span class="Label green">ok</span> <span class="Label green">ok</span> <span class="Label blue">ui</span> <span class="Label blue">ui</span></section>
+<section id="tabs"><button class="Tab sel">One</button><button class="Tab">Two</button><button class="Tab">Three</button><button class="Tab">Four</button></section>
+<section id="rows">
+  <div class="IssueRow"><span>Fix a</span><em>new</em></div>
+  <div class="IssueRow"><span>Fix b</span><em>new</em></div>
+  <div class="IssueRow"><span>Fix c</span><em>new</em></div>
+  <div class="IssueRow"><span>Fix d</span></div>
+  <div class="IssueRow"><span>Fix e</span></div>
+</section>
+<section id="cells"><div class="Cell">a</div><div class="Cell">b</div><div class="Cell wide">c</div><div class="Cell wide">d</div></section>
+<section id="btns"><button class="Btn">a</button><button class="Btn">b</button><button class="Btn">c</button> <button class="Btn big">d</button><button class="Btn big">e</button><button class="Btn big">f</button></section>
+<section id="links"><p><a href="#a" style="color:rgb(0,0,238)">one</a></p><p><a href="#b" style="color:rgb(0,0,238)">two</a></p><p><a href="#c" style="color:rgb(200,0,100)">three</a></p><p><a href="#d" style="color:rgb(200,0,100)">four</a></p></section>

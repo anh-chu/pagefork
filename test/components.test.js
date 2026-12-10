@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { pageforkComponents } from '../extension/components.js';
+import { clusters as panelClusters } from '../extension/lib/panel-view.js';
 
 function findShell() {
   if (process.env.PAGEFORK_HEADLESS_SHELL) return process.env.PAGEFORK_HEADLESS_SHELL;
@@ -1168,8 +1169,9 @@ const detectAll = (p) => p.run({ detect: { minCount: 3, limit: 100 } });
 test('R1: chip, both pills and the action buttons rank high; no svg descendants; no weightless wrappers', { skip }, async (t) => {
   const p = await open(t, MUI);
   const r = await detectAll(p);
-  console.log(`# ranks: chip ${rankOf(r, 'chip')}, pill-flaky ${rankOf(r, 'pill-flaky')}, pill-fail ${rankOf(r, 'pill-fail')}, action ${rankOf(r, 'action')}`);
-  for (const k of ['chip', 'pill-flaky', 'pill-fail']) assert.ok(rankOf(r, k) >= 0 && rankOf(r, k) < 5, `${k} in the top 5 (rank ${rankOf(r, k)})`);
+  const pillRank = r.clusters.findIndex((c) => c.name === 'StatusPill'); // the two pill colours are one family
+  console.log(`# ranks: chip ${rankOf(r, 'chip')}, pill ${pillRank}, action ${rankOf(r, 'action')}`);
+  for (const [k, rank] of [['chip', rankOf(r, 'chip')], ['pill', pillRank]]) assert.ok(rank >= 0 && rank < 5, `${k} in the top 5 (rank ${rank})`);
   assert.ok(rankOf(r, 'action') >= 0 && rankOf(r, 'action') < 8, `actions in the top 8 (rank ${rankOf(r, 'action')}); the record lets R1 give way to 8`);
   assert.ok(!r.clusters.some((c) => c.fingerprint.startsWith('path|')), 'no path cluster');
   for (const c of r.clusters) {
@@ -1190,7 +1192,7 @@ test('R2: names come from a stable class, the role or the tag; unique, valid and
   const r = await detectAll(p);
   const names = r.clusters.map((c) => c.name);
   assert.equal(r.clusters[rankOf(r, 'chip')].name, 'Chip');
-  assert.deepEqual(['pill-flaky', 'pill-fail'].map((k) => r.clusters[rankOf(r, k)].name).sort(), ['StatusPill', 'StatusPill-2']);
+  assert.deepEqual(r.clusters.filter((c) => c.name.startsWith('StatusPill')).map((c) => [c.name, c.count]), [['StatusPill', 10]]);
   assert.equal(r.clusters[rankOf(r, 'action')].name, 'IconButton');
   assert.ok(names.some((n) => /^DataGridCell/.test(n)), `grid cells are named from MuiDataGrid-cell: ${names.join()}`);
   assert.ok(names.every((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)), names.join());
@@ -1217,8 +1219,7 @@ test('R3: stable class tokens give exact selectors; hashed ones never appear', {
     assert.ok(!/css-|sc-|jsx-/.test(c.selector ?? ''), `${c.name}: ${c.selector}`);
     if (c.selector) assert.equal(await p.page.evaluate((s) => document.querySelectorAll(s).length, c.selector), c.count, `${c.name} selector is exact`);
   }
-  for (const k of ['pill-flaky', 'pill-fail']) {
-    const c = r.clusters[rankOf(r, k)];
+  for (const c of r.clusters.filter((x) => x.name === 'StatusPill')) {
     assert.ok(c.selector === null || (await p.page.evaluate((s) => document.querySelectorAll(s).length, c.selector)) === c.count);
   }
 });
@@ -1310,7 +1311,7 @@ test('R1(d): in-view beats an earlier below-fold member, stable across runs; det
 
 test('R2: scoped selectors: nearest stable scope; negatives; 6-ancestor limit; hash-like ids and synced rules', { skip }, async (t) => {
   const kids = () => Array.from({ length: 3 }, () => '<div class="Lib-root">k</div>').join('');
-  const odd = '<div class="Lib-root" style="padding:9px;background:rgb(1,2,3)">x</div>';
+  const odd = '<div class="Lib-root" style="padding:9px;background:rgb(1,2,3);font-size:20px">x</div>';
   // the same wrapper shape around the members and around the odd one, so no tag path is exact; only the scope differs
   const wrap = (open, n, inner) => `${open}${'<div>'.repeat(n)}${inner}${'</div>'.repeat(n)}${open.replace(/<(\w+).*/, '</$1>')}`;
   const page = async (scope, n = 2, outer = '') => {
@@ -1343,7 +1344,7 @@ test('R2: scoped selectors: nearest stable scope; negatives; 6-ancestor limit; h
 
 test('R2: scoped selector tries every shared class, not only the top-ranked one', { skip }, async (t) => {
   const red = '<div class="Shared-root GridAvatar" style="background:rgb(200,0,0);padding:4px">r</div>';
-  const p = await open(t, `<!doctype html><div class="Grid"><div>${red.repeat(3)}<div class="Shared-root">plain</div></div></div><div class="Drawer"><div><div class="Shared-root GridAvatar">d</div></div></div>`);
+  const p = await open(t, `<!doctype html><div class="Grid"><div>${red.repeat(3)}<div class="Shared-root" style="font-size:20px">plain</div></div></div><div class="Drawer"><div><div class="Shared-root GridAvatar" style="font-size:20px">d</div></div></div>`);
   const c = (await p.run({ detect: { minCount: 3 } })).clusters.find((x) => x.count === 3);
   assert.equal(c?.selector, '.Grid div.GridAvatar');
 });
@@ -1461,7 +1462,7 @@ test('PER-21 blocker 1: a wrapper cluster whose members do not each hold a part 
 });
 
 test('PER-21 blocker 2: a nearer cluster with another count does not hide a wrapper pair', { skip }, async (t) => {
-  const mid = (pad) => `<div class="Middle" role="group" ${pad ? '' : 'style="width:100px;height:30px"'}><a href="#" class="Part" style="display:block;${pad ? 'padding:5px' : ''}">x</a></div>`;
+  const mid = (pad) => `<div class="Middle" role="group" ${pad ? '' : 'style="width:100px;height:30px"'}><a href="#" class="Part" style="display:block;${pad ? 'padding:5px;font-size:20px' : ''}">x</a></div>`;
   const w = `<div class="Wrapper" style="width:120px;height:50px;padding:10px;background:#eee;border-radius:4px;margin:4px">${mid(false)}</div>`;
   const p = await pageOf(t, w.repeat(3) + mid(true));
   const names = await namesOf(p);
@@ -1489,13 +1490,174 @@ test('PER-21 blocker 5/6/7: mixed-case hashes, Mui- prefixes, utility digits and
   const b = (cls) => `<button class="${cls}">x</button>`.repeat(3);
   assert.deepEqual(await namesOf(await pageOf(t, b('tabular-nums'))), ['Button']);
   const long = `Long${'Abc'.repeat(20)}`;
-  const names = await namesOf(await pageOf(t, group(long) + group(long, 'color:red')));
+  const names = await namesOf(await pageOf(t, group(long) + group(long, 'font-size:20px')));
   assert.equal(names.length, 2);
   for (const n of names) assert.match(n, /^[A-Za-z0-9_-]{1,36}$/);
   assert.equal(names[1].endsWith('-2'), true);
   // an acronym is not a hash; two long bases cut to the same prefix still get different names
   assert.deepEqual(await namesOf(await pageOf(t, group('HTTP_Card'))), ['HttpCard']);
   const pre = `Card${'a'.repeat(30)}`;
-  const four = await namesOf(await pageOf(t, [['Xx', 'red', 'blue'], ['Yy', 'green', 'purple']].map(([e, a, b]) => group(pre + e, `color:${a}`) + group(pre + e, `color:${b}`)).join('')));
+  const four = await namesOf(await pageOf(t, [['Xx', 20, 22], ['Yy', 24, 26]].map(([e, a, b]) => group(pre + e, `font-size:${a}px`) + group(pre + e, `font-size:${b}px`)).join('')));
   assert.equal(new Set(four).size, 4, four.join());
+});
+
+// ---- PER-22: families of look-alike states
+const FAMILY = readFileSync(new URL('./fixtures/detect-family.html', import.meta.url), 'utf8');
+const detectFam = (p, minCount = 2) => p.run({ detect: { minCount, limit: 100 } });
+const star = (c) => c.fingerprint.split('|').flatMap((x, i) => (x === '*' ? [i] : []));
+const byName = (r, name) => r.clusters.find((c) => c.name === name);
+const markedNow = (p) => p.page.evaluate(() => document.querySelectorAll('[data-pagefork-c]').length);
+const chipStyle = (bg, cls = '') => `<span ${cls ? `class="${cls}" ` : ''}style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;color:rgb(255,255,255);background:${bg}">z</span>`;
+const addDecoy = (p, cls) => p.page.evaluate(([html]) => document.getElementById('chips').insertAdjacentHTML('beforeend', html), [chipStyle('rgb(7,7,7)', cls)]);
+const dropDecoy = (p) => p.page.evaluate(() => document.querySelector('#chips span[style*="rgb(7,7,7)"]').remove());
+
+test('PER-22 R5: each look-alike family is one cluster with its count and its * fields; size variants stay apart', { skip }, async (t) => {
+  const p = await open(t, FAMILY);
+  const r = await detectFam(p);
+  assert.deepEqual([byName(r, 'Label'), byName(r, 'Tab'), byName(r, 'IssueRow'), byName(r, 'Cell'), byName(r, 'Link')].map((c) => [c.count, star(c)]), [[6, [22]], [4, [21, 23]], [5, [2]], [4, [4, 5, 6, 7]], [4, [23]]]);
+  const btn = r.clusters.filter((c) => c.name.startsWith('Btn'));
+  assert.deepEqual(btn.map((c) => [c.count, star(c)]), [[3, []], [3, []]], 'size variants are two clusters');
+  assert.notEqual(btn[0].fingerprint, btn[1].fingerprint);
+});
+
+test('PER-22 R3: detect, outline, inventory and the panel agree on every count; ids survive a re-render', { skip }, async (t) => {
+  const p = await open(t, FAMILY);
+  const r = await detectFam(p);
+  const inv = await p.run({ inventory: { fingerprints: r.clusters.map((c) => c.fingerprint) } });
+  const rows = panelClusters(r.clusters, inv.clusters, new Set());
+  for (const c of r.clusters) {
+    assert.equal((await p.run({ outline: { fingerprint: c.fingerprint } })).count, c.count, `${c.name} outline`);
+    assert.equal(inv.clusters[c.fingerprint].members, c.count, `${c.name} inventory`);
+    assert.equal(rows.find((x) => x.fingerprint === c.fingerprint).count, c.count, `${c.name} panel`);
+  }
+  await p.run({ outline: null });
+  await p.page.evaluate(() => { document.body.innerHTML = document.body.innerHTML; });
+  assert.deepEqual((await detectFam(p)).clusters.map((c) => [c.id, c.name, c.count]), r.clusters.map((c) => [c.id, c.name, c.count]));
+});
+
+for (const cls of ['', 'Decoy']) {
+  test(`PER-22 R2: a look-alike element outside the family (${cls ? 'own class' : 'no class'}) makes its pattern inexact; removing it brings the family back`, { skip }, async (t) => {
+    const p = await open(t, FAMILY);
+    const before = await detectFam(p);
+    await addDecoy(p, cls);
+    const r = await detectFam(p);
+    const labels = r.clusters.filter((c) => c.name.startsWith('Label'));
+    assert.deepEqual(labels.map((c) => [c.count, star(c)]), [[2, []], [2, []], [2, []]]);
+    for (const n of ['Tab', 'IssueRow', 'Cell', 'Link']) assert.deepEqual([byName(r, n).count, byName(r, n).id], [byName(before, n).count, byName(before, n).id], n);
+    await dropDecoy(p);
+    const after = await detectFam(p);
+    assert.deepEqual([byName(after, 'Label').count, byName(after, 'Label').id], [6, byName(before, 'Label').id]);
+  });
+}
+
+for (const level of ['restyle', 'reshape', 'replace']) {
+  test(`PER-22 R5: set_component with the family fingerprint marks exactly the family, a later variant too (${level})`, { skip }, async (t) => {
+    const p = await open(t, FAMILY);
+    const fp = byName(await detectFam(p), 'Label').fingerprint;
+    const rule = fpRule(fp, level === 'restyle' ? {} : level === 'reshape' ? { level, position: 'append', template: '<i>+</i>' } : { level, template: '<span class="rep">{{text}}</span>' });
+    const r = await p.run({ sync: [rule] });
+    assert.equal(r.count, 6);
+    assert.equal(await markedNow(p), 6);
+    assert.equal(await p.page.evaluate(() => [...document.querySelectorAll('[data-pagefork-c]')].filter((e) => !e.classList.contains('Label')).length), 0);
+    await p.page.evaluate(() => document.getElementById('chips').insertAdjacentHTML('beforeend', '<span class="Label" style="background:rgb(90,0,90)">n</span><span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;color:rgb(255,255,255);background:rgb(7,7,7)">z</span>'));
+    await p.frames(3);
+    // the rule is its fingerprint: a classless span in the family's style matches too, and detect, outline and inventory count it as well
+    assert.equal(await markedNow(p), 8, 'the new chip and the look-alike are both marked');
+    for (const c of (await detectFam(p)).clusters.filter((x) => x.name.startsWith('Label'))) assert.equal((await p.run({ outline: { fingerprint: c.fingerprint } })).count, c.count, c.fingerprint); // the look-alike now makes the pattern inexact: no family, and counts still agree
+    await p.run({ outline: null });
+  });
+}
+
+test('PER-22 R5: a saved fingerprint without * marks what it did; panel counts of a family with one saved variant', { skip }, async (t) => {
+  for (const level of ['restyle', 'replace']) {
+    const p = await open(t, FAMILY);
+    await addDecoy(p, '');
+    const red = (await detectFam(p)).clusters.find((c) => c.name.startsWith('Label') && c.fingerprint.includes('rgb(200, 40, 40)'));
+    await dropDecoy(p);
+    const family = byName(await detectFam(p), 'Label');
+    assert.equal(family.count, 6);
+    const rule = fpRule(red.fingerprint, level === 'restyle' ? {} : { level, template: '<span class="rep">{{text}}</span>' });
+    assert.equal((await p.run({ sync: [rule] })).count, 2, `${level}: exactly the 2 red chips`);
+    await p.frames(2);
+    assert.equal(await markedNow(p), 2);
+    const after = await detectFam(p);
+    const fam = byName(after, 'Label');
+    const inv = await p.run({ inventory: { fingerprints: [fam.fingerprint] } });
+    const outline = (await p.run({ outline: { fingerprint: fam.fingerprint } })).count;
+    await p.run({ outline: null });
+    const want = level === 'restyle' ? 6 : 4;
+    assert.deepEqual([fam.count, inv.clusters[fam.fingerprint].members, outline], [want, want, want], `${level}: detect, inventory and outline agree`);
+    assert.equal(inv.clusters[fam.fingerprint].marked, level === 'restyle' ? 2 : 0);
+    const row = panelClusters(after.clusters, inv.clusters, new Set([red.fingerprint])).find((x) => x.fingerprint === fam.fingerprint);
+    assert.equal(row.count, 4, level);
+  }
+});
+
+test('PER-22 R1: a literal * in a role is not a wildcard: detect, outline and set_component agree', { skip }, async (t) => {
+  const span = (role) => `<span role="${role}" style="display:inline-block;padding:4px;background:rgb(10,120,10);color:#fff">x</span>`;
+  const p = await pageOf(t, span('*').repeat(3) + span('button').repeat(3));
+  const r = await detectFam(p);
+  const c = r.clusters.find((x) => x.fingerprint.split('|')[1] === '*');
+  assert.equal(c.count, 3);
+  assert.equal((await p.run({ outline: { fingerprint: c.fingerprint } })).count, 3);
+  assert.equal((await p.run({ sync: [fpRule(c.fingerprint)] })).count, 3);
+  assert.equal(await markedNow(p), 3);
+});
+
+test('PER-22 R1: a tag name with a | gives no family and detect agrees with outline', { skip }, async (t) => {
+  const p = await pageOf(t, `${'<x|y class="Q" style="display:block;padding:4px;background:rgb(1,90,1)">a</x|y>'.repeat(2)}<x|y class="Q" style="display:block;padding:6px;background:rgb(1,90,1)">a</x|y>`);
+  const r = await detectFam(p, 1);
+  assert.ok(r.clusters.length >= 2 && r.clusters.every((c) => !c.fingerprint.includes('*')), r.clusters.map((c) => c.fingerprint).join('\n'));
+});
+
+test('PER-22 R2: a chip of the family inside an svg makes the pattern inexact (detect never reports 4 where outline gives 5)', { skip }, async (t) => {
+  const chip = (bg, cls = 'Label') => `<span class="${cls}" style="display:inline-block;padding:2px 8px;font-size:12px;color:#fff;background:${bg}">c</span>`;
+  const p = await pageOf(t, chip('rgb(200,0,0)').repeat(2) + chip('rgb(0,0,200)').repeat(2) + `<svg width="100" height="30"><foreignObject width="100" height="30">${chip('rgb(0,150,0)', 'Other')}</foreignObject></svg>`);
+  const r = await detectFam(p, 2);
+  for (const c of r.clusters) assert.equal((await p.run({ outline: { fingerprint: c.fingerprint } })).count, c.count, `${c.name} ${c.fingerprint}`);
+  await p.run({ outline: null });
+  assert.ok(r.clusters.every((c) => !c.fingerprint.includes('*')), 'the family is rejected');
+});
+
+test('PER-22 R2(b): colour-only linking needs groups without a shared class: Part and Filler stay apart beside a classless span', { skip }, async (t) => {
+  const part = (c) => fill('Part', c);
+  const p = await pageOf(t, `<div class="Wrapper" ${wrap}>${part('')}${part('')}</div><div class="Wrapper" ${wrap}>${part('')}${fill('Filler', 'color:red')}</div><div class="Wrapper" ${wrap}>${fill('Filler', 'color:red')}${fill('Filler', 'color:red')}</div><div class="Wrapper" ${wrap}>${fill('', 'color:blue')}</div>`);
+  const r = await p.run({ detect: { minCount: 1, limit: 100 } });
+  const part1 = r.clusters.filter((c) => c.fingerprint.startsWith('span|'));
+  assert.ok(part1.every((c) => !c.fingerprint.includes('*') || c.count === 1), part1.map((c) => `${c.name}:${c.count}:${c.fingerprint}`).join('\n'));
+  assert.ok(part1.some((c) => c.name === 'Part') && part1.some((c) => c.name === 'Filler'));
+});
+
+test('PER-22 R5: restyling, reshaping and outlining each cluster of the family fixture leaves detect\'s order unchanged', { skip }, async (t) => {
+  const p = await iso(t, FAMILY);
+  const base = listOf(await detectFam(p));
+  const clusters = (await detectFam(p)).clusters;
+  await p.page.addStyleTag({ content: '[data-pagefork-c="x"]{padding:23px!important;font-size:31px!important;background:rgb(1,2,3)!important;border:1px solid red!important}' });
+  for (const c of clusters) {
+    await p.run({ sync: [fpRule(c.fingerprint, { name: 'x' })] });
+    await p.frames(2);
+    assert.deepEqual(listOf(await detectFam(p)), base, `restyle ${c.name}`);
+  }
+  for (const position of ['before', 'after', 'prepend', 'append']) {
+    for (const c of clusters) {
+      await p.run({ sync: [fpRule(c.fingerprint, { level: 'reshape', position, template: '<i>+</i>' })] });
+      await p.frames(2);
+      assert.deepEqual(listOf(await detectFam(p)), base, `${position} ${c.name}`);
+    }
+  }
+  await p.run({ sync: [] });
+  await p.run({ outline: { fingerprint: clusters[0].fingerprint } });
+  assert.deepEqual(listOf(await detectFam(p)), base);
+});
+
+test('PER-22 R4: 10,000 elements with 900 variant groups are detected within 1.5 s (measured number is printed)', { skip }, async (t) => {
+  const rgb = (i) => `rgb(${i % 256},${(i * 7) % 256},${(i * 13) % 256})`;
+  let html = '<!doctype html><body>';
+  for (let i = 0; i < 300; i++) html += `<span class="Label" style="display:inline-block;padding:2px 8px;background:${rgb(i)}">a</span>`.repeat(10);
+  for (let i = 0; i < 300; i++) html += `<span style="display:inline-block;padding:2px 8px;font-size:15px;color:${rgb(i)}">a</span>`.repeat(10);
+  for (let i = 0; i < 300; i++) html += `<b style="display:inline-block;padding:${i % 40}px">a</b>`.repeat(13);
+  const p = await open(t, html);
+  const [ms, r] = await p.page.evaluate(([fn, msg]) => { const s = performance.now(); const out = globalThis.eval(`(${fn})`)(msg); return [performance.now() - s, out]; }, [pageforkComponents.toString(), { detect: { minCount: 3, limit: 30 } }]);
+  console.log(`# detect on ${await p.page.evaluate(() => document.querySelectorAll('*').length)} elements, 900 variant groups: ${ms.toFixed(0)} ms, ${r.clusters.length} clusters`);
+  assert.ok(ms < 1500, `${ms} ms`);
 });
