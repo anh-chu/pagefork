@@ -1440,6 +1440,7 @@ test('PER-21: a class token becomes a name: hashes, library prefixes, repeats an
   assert.equal(await names('MuiDataGrid-cell'), 'DataGridCell');
   assert.equal(await names('MuiLink-root MuiTypography-root'), 'Typography');
   assert.equal(await names('Name__x9'), 'Name');
+  assert.equal(await names('listItem__X41oTe unreadBorder__IuApXO'), 'ListItem'); // a css-module hash with digits does not skip the base class
   assert.equal(await names('lAb7VG_root'), 'Box');
   assert.equal(await names('x', 'data-testid="list/row-12"'), 'Row');
   assert.equal(await names('x', 'data-component="Foo/Bar-Baz"'), 'BarBaz');
