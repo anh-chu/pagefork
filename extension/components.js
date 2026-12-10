@@ -5,7 +5,7 @@
 // must not reference anything outside itself.
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
-// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, fingerprint, selector, sampleHtml, rect }] } (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
+// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, weight, fingerprint, selector, sampleHtml, rect }] }, best first: repeated units a designer sees (rows, cards) before small parts; hidden, loading and bare-text groups and same-box wrappers are left out (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
 // { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { captureAfter: { id } } -> { count, rect, rendered } | { count: 0 } (read only, apart from scrolling the instance into view; the design export's "after");
@@ -97,6 +97,8 @@ export function pageforkComponents(msg) {
   // would otherwise still be running towards the styled value, so they are switched off for the read too.
   // ponytail: the page's own MutationObservers see this churn; it costs one read per pass over the unmatched
   // same-tag elements (1.6-1.8 s with 10,000 of them). Upgrade path: cache per element, re-read only mutated subtrees.
+  // With weigh (detect) it also keeps each fingerprinted element's box in out.rect, taken in the same bare state, so
+  // detect's size checks don't see our component css or the panel's outline.
   const readFingerprints = (els, weigh) => {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync('*,*::before,*::after{transition:none!important;animation:none!important}');
@@ -115,11 +117,15 @@ export function pageforkComponents(msg) {
     }
     const out = new Map();
     out.info = new Map();
+    out.rect = new Map();
     try {
       for (const el of els) {
         const f = fpRaw(el);
         out.set(el, f);
-        if (weigh && f !== null && !out.info.has(f)) out.info.set(f, weigh(el));
+        if (weigh && f !== null) {
+          out.rect.set(el, el.getBoundingClientRect());
+          if (!out.info.has(f)) out.info.set(f, weigh(el));
+        }
       }
     } finally {
       for (const e of outs) e.setAttribute(OUT, '');
@@ -203,12 +209,63 @@ export function pageforkComponents(msg) {
       groups.get(f).push(e);
     }
     settleChurn();
-    const big = [...groups]
-      .filter(([f, m]) => {
-        const i = read.info.get(f);
-        return m.length >= minCount && (i.weight > 0 || i.interactive || roleOf(m[0]));
-      })
-      .sort((a, b) => read.info.get(b[0]).weight - read.info.get(a[0]).weight || b[1].length - a[1].length)
+    // What is reported, best first. A group is left out when most members are 2px or less on a side (screen-reader
+    // text), when a member is a loading placeholder, or when it is bare text. Kept: weight, interactive, a role, or a
+    // list unit (members sharing a parent, structure inside, median area of 400px² or more).
+    const SKELETON = /skeleton|shimmer|placeholder|loading/i;
+    const info = new Map();
+    for (const [f, m] of groups) {
+      if (m.length < minCount) continue;
+      const { weight, interactive } = read.info.get(f);
+      const rects = m.map((e) => read.rect.get(e));
+      if (rects.filter((r) => r.width <= 2 || r.height <= 2).length * 2 > m.length) continue;
+      if (m.some((e) => SKELETON.test(e.getAttribute('class') ?? '') || e.closest('[aria-busy="true"]'))) continue;
+      const role = roleOf(m[0]);
+      const kids = [...m[0].querySelectorAll('*')].filter((e) => !e.closest(OURS)).length;
+      const shared = new Map();
+      for (const e of m) shared.set(e.parentElement, (shared.get(e.parentElement) ?? 0) + 1);
+      const areas = rects.map((r) => r.width * r.height).sort((x, y) => x - y);
+      const area = areas[areas.length >> 1];
+      const unit = [...shared.values()].some((n) => n >= 2) && kids >= 2 && area >= 400;
+      if (!(weight > 0 || interactive || role || unit)) continue;
+      if (weight <= 1 && !kids && !interactive && !role && !m[0].classList.length) continue;
+      info.set(f, { m, weight, interactive, unit, area });
+    }
+    // Wrappers: when every member of W holds a member of P, in equal numbers, and W's first member has P's box or
+    // reaches it through only-children, one of the pair is reported (the inner one when it carries more, else the
+    // outer). Any other 1:1 containment makes P a part of W, which ranks lower.
+    const owner = new Map();
+    for (const [f, v] of info) for (const e of v.m) owner.set(e, f);
+    const sameBox = (a, b) => {
+      const x = read.rect.get(a);
+      const y = read.rect.get(b);
+      return Math.abs(x.x - y.x) <= 1 && Math.abs(x.y - y.y) <= 1 && Math.abs(x.width - y.width) <= 1 && Math.abs(x.height - y.height) <= 1;
+    };
+    const onlyChild = (from, to) => {
+      for (let x = from; x; ) {
+        if (x === to) return true;
+        const kids = [...x.children].filter((c) => !c.matches(OURS));
+        x = kids.length === 1 ? kids[0] : null;
+      }
+      return false;
+    };
+    const dropped = new Set();
+    const partOf = new Set();
+    for (const [f, p] of info) {
+      let w = null;
+      for (let a = p.m[0].parentElement; a && a !== document.body && !w; a = a.parentElement) if (owner.has(a) && owner.get(a) !== f) w = a;
+      if (!w) continue;
+      const g = owner.get(w);
+      const outer = info.get(g);
+      if (outer.m.length !== p.m.length || !p.m.every((e) => outer.m.some((o) => o.contains(e)))) continue;
+      if (sameBox(w, p.m[0]) || onlyChild(w, p.m[0])) dropped.add(p.weight > outer.weight || (p.weight === outer.weight && p.interactive && !outer.interactive) ? g : f);
+      else partOf.add(f);
+    }
+    const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0);
+    const big = [...info]
+      .filter(([f]) => !dropped.has(f))
+      .map(([f, v]) => [f, v.m, score(f, v)])
+      .sort((a, b) => b[2] - a[2] || b[1].length - a[1].length)
       .slice(0, limit);
     const taken = new Map();
     const hits = new Map(); // querySelectorAll by selector for this detect: scope strings recur across clusters
@@ -258,13 +315,45 @@ export function pageforkComponents(msg) {
       return null;
     };
     const upper = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+    const words = (t) => t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
+    const pascal = (ws) => ws.map((w) => upper(w.toLowerCase())).join('');
+    // Utility and state classes (Tailwind-like, layout helpers, modifiers) say nothing about what a component is.
+    const UTILITY = /[:[\]/!.]|^-?(text|bg|p[xytrbl]?|m[xytrbl]?|w|h|min|max|size|flex|grid|inline|block|hidden|rounded|shadow|border|font|leading|tracking|items|justify|content|self|place|gap|space|cursor|transition|duration|ease|whitespace|truncate|overflow|relative|absolute|fixed|sticky|static|top|left|right|bottom|inset|z|opacity|outline|ring|line-clamp|aspect|object|shrink|grow|basis|order|col|row|underline|uppercase|lowercase|capitalize|italic|select|pointer|sr|not|group|peer|wrap|break|align|list|d|float|clearfix)(-|$)|^(is-|has-)|--/i;
+    // A class token as a name: a bundler's hash is cut (name__hash, prc-Block-Part-7fP-n, lAb7VG_root), a library prefix
+    // dropped, and a part named after its block kept as the part (Timeline-TimelineBadge -> TimelineBadge).
+    const fromToken = (t) => {
+      let segs = t.split('__')[0].replace(/^(Mui|Kui|Joy)(?=[A-Z])/, '').split(/[-_]/).filter(Boolean);
+      while (segs.length && (/\d/.test(segs[0]) || segs[0].length <= 2)) segs.shift();
+      const cut = segs.findIndex((w) => /\d/.test(w));
+      if (cut >= 0) segs = segs.slice(0, cut);
+      if (segs.length > 1 && /^(prc|components)$/i.test(segs[0])) segs.shift();
+      if (segs.length > 1 && segs[1].startsWith(segs[0])) segs.shift();
+      if (segs.at(-1) === 'root') segs.pop();
+      return pascal(segs.flatMap(words));
+    };
+    const TAGS = { a: 'Link', li: 'ListItem', tr: 'Row', td: 'Cell', th: 'HeaderCell', img: 'Image', p: 'Paragraph', span: 'Text', div: 'Box', ul: 'List', ol: 'List', button: 'Button', svg: 'Icon', pre: 'CodeBlock', textarea: 'TextArea', h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading' };
+    // The name a designer would use: a shared data-* component name, else a shared stable class, else the role or the tag.
+    const nameOf = (first, members) => {
+      for (const a of ['data-component', 'data-testid', 'data-test-id', 'data-qa', 'data-agent-content']) {
+        const v = first.getAttribute(a);
+        if (!v || !members.every((m) => m.getAttribute(a) === v)) continue;
+        const n = pascal(words(v.split(/[/:]/).filter(Boolean).at(-1) ?? '').filter((w) => !/\d/.test(w)));
+        if (n) return n;
+      }
+      const shared = [...first.classList].filter((t) => members.every((m) => m.classList.contains(t)) && stableToken(t) && !UTILITY.test(t));
+      for (const t of [...shared.filter((c) => c.endsWith('-root')).slice(-1), ...shared]) {
+        const n = fromToken(t);
+        if (n) return n;
+      }
+      const role = first.getAttribute('role')?.trim();
+      return role ? pascal(words(role)) : TAGS[first.localName] ?? pascal(words(first.localName));
+    };
     const clusters = big.map(([f, members]) => {
       const first = members[0];
       const common = [...first.classList].filter((t) => stableToken(t) && members.every((m) => m.classList.contains(t)));
       const pick = common.findLast((t) => t.endsWith('-root')) ?? common.reduce((best, t) => (t.length > (best?.length ?? 0) ? t : best), undefined);
-      const fromClass = pick ? pick.replace(/-root$/, '').replace(/^(Mui|Kui|Joy)(?=[A-Z])/, '').split(/[-_]+/).map(upper).join('').replace(/[^A-Za-z0-9]/g, '').slice(0, 36) : '';
       const role = roleOf(first);
-      const base = fromClass || (role ? upper(role) : upper(first.localName)).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
+      const base = (nameOf(first, members) || (role ? upper(role) : upper(first.localName))).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
       const n = (taken.get(base) ?? 0) + 1;
       taken.set(base, n);
       // A tag path (tag names only, never classes or ids) that matches the members and nothing else, if there is one.
