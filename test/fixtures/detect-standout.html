@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0; background: rgb(255, 255, 255); font: 14px sans-serif; width: 1000px }
+.skip { position: absolute; top: 0; left: 0; opacity: 0; display: inline-block; padding: 6px 10px; background: rgb(31, 136, 61); color: #fff; border-radius: 4px }
+.off { position: absolute; left: -9999px; top: 0; display: inline-block; padding: 6px 10px; background: rgb(200, 0, 0); color: #fff; border-radius: 4px }
+header { padding: 8px }
+.hbtn { display: inline-block; padding: 4px 10px; border: 1px solid rgb(120, 120, 120); border-radius: 4px; color: rgb(20, 20, 20); text-decoration: none; margin-right: 6px }
+.hbtn.dark { background: rgb(17, 17, 17); color: #fff }
+main { padding: 8px }
+.block { display: block } .border { border: 1px solid rgb(120, 120, 120) } .rounded-md { border-radius: 6px } .appearance-none { appearance: none }
+.px-2 { padding-left: 8px; padding-right: 8px } .py-1 { padding-top: 4px; padding-bottom: 4px } .w-40 { width: 160px }
+.placeholder\:text-gray-500::placeholder { color: rgb(107, 114, 128) }
+.inline-flex { display: inline-flex } .items-center { align-items: center } .px-3 { padding-left: 12px; padding-right: 12px } .py-1\.5 { padding-top: 6px; padding-bottom: 6px }
+.bg-green-700 { background: rgb(31, 136, 61) } .text-white { color: #fff } .font-medium { font-weight: 500 } .text-sm { font-size: 14px } .transform { transform: translateZ(0) }
+#rows { margin: 12px 0 }
+.row { display: flex; padding: 16px; border-bottom: 1px solid rgb(220, 220, 220) }
+.row a { color: rgb(20, 60, 160) }
+.tag { display: inline-block; padding: 2px 8px; margin-left: 8px; background: rgb(235, 235, 235); border-radius: 10px; font-size: 12px }
+.box { width: 120px; height: 40px; border: 1px solid rgb(120, 120, 120); margin: 8px 0 }
+.MuiSkeleton-text { display: inline-block; width: 60px; height: 14px; margin: 3px; background: rgb(230, 230, 230); border-radius: 4px }
+.skeleton { width: 60px; height: 14px; margin: 3px; background: rgb(230, 230, 230); border-radius: 4px }
+</style>
+<body>
+<a class="skip" href="#main" data-t="skip">Skip to content</a>
+<a class="off" href="#off" data-t="off">Off page</a>
+<header><a class="hbtn" href="#h0" data-t="hbtn">Docs</a><a class="hbtn" href="#h1" data-t="hbtn">Blog</a><a class="hbtn dark" href="#h2" data-t="hbtn">Sign up</a></header>
+<main id="main">
+<input type="text" placeholder="Search items" class="block w-40 border rounded-md appearance-none px-2 py-1 placeholder:text-gray-500" data-t="search">
+<a href="#new" class="inline-flex items-center px-3 py-1.5 rounded-md bg-green-700 text-white font-medium text-sm transform" data-t="primary">New item</a>
+<div id="rows">
+<div class="row" data-t="row"><a href="#r0" data-t="rlink">Item zero title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+<div class="row" data-t="row"><a href="#r1" data-t="rlink">Item one title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+<div class="row" data-t="row"><a href="#r2" data-t="rlink">Item two title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+<div class="row" data-t="row"><a href="#r3" data-t="rlink">Item three title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+<div class="row" data-t="row"><a href="#r4" data-t="rlink">Item four title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+<div class="row" data-t="row"><a href="#r5" data-t="rlink">Item five title</a><span class="tag" data-t="tag">open</span><span class="tag" data-t="tag">bug</span></div>
+</div>
+<div class="box" data-t="box"></div>
+<p><a href="#plain" data-t="plain">plain link</a></p>
+<div><span class="MuiSkeleton-text" data-t="sk1"></span><span class="MuiSkeleton-text" data-t="sk1"></span><span class="MuiSkeleton-text" data-t="sk1"></span></div>
+<div><div class="skeleton" data-t="sk2"></div><div class="skeleton" data-t="sk2"></div><div class="skeleton" data-t="sk2"></div></div>
+</main>
+</body>

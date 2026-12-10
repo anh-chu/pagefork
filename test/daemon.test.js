@@ -286,11 +286,11 @@ test('detect_components forwards minCount and limit and returns the extension\'s
     });
     await ext.ready;
     const r = await d.rpc('detect_components', { tab: 5 });
-    assert.deepEqual(seen[0], ['detect_components', { tabId: 5, minCount: 3, limit: 30 }]);
+    assert.deepEqual(seen[0], ['detect_components', { tabId: 5, minCount: 1, limit: 30 }]);
     assert.deepEqual(JSON.parse(r.text), { clusters: [{ id: 'x', count: 4 }] });
     await d.rpc('detect_components', { tab: 5, minCount: 2, limit: 5 });
     assert.deepEqual(seen[1][1], { tabId: 5, minCount: 2, limit: 5 });
-    assert.equal((await d.rpc('detect_components', { tab: 5, minCount: 1 })).isError, true);
+    assert.equal((await d.rpc('detect_components', { tab: 5, minCount: 0 })).isError, true);
     await d.rpc('set_component', { tab: 5, name: 'btn', fingerprint: 'button|x', css: 'x{}' });
     assert.deepEqual([seen.at(-1)[1].fingerprint, seen.at(-1)[1].selector], ['button|x', undefined]);
     ext.stop();

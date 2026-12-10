@@ -48,7 +48,8 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.deepEqual([sc.fingerprint.maxLength, sc.fingerprint.type], [10000, 'string']);
     assert.equal(tools.find((x) => x.name === 'set_component').inputSchema.required.includes('selector'), false);
     const dc = tools.find((x) => x.name === 'detect_components').inputSchema.properties;
-    assert.deepEqual([dc.minCount.default, dc.limit.default], [3, 30]);
+    assert.deepEqual([dc.minCount.default, dc.limit.default], [1, 30]);
+    assert.equal(dc.minCount.minimum, 1);
     for (const name of ['set_html', 'set_component', 'set_tokens', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab', 'use_variant']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);

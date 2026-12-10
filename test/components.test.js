@@ -702,8 +702,10 @@ for (const [label, harness] of [['page world', (t) => open(t, DETECT)], ['isolat
     const again = await p.run({ detect: { minCount: 3 } });
     assert.deepEqual(clustersOf(again), clustersOf(r), 'same ids and counts after a re-render');
     assert.deepEqual([btn.name, card.name, badge.name], ['Button', 'Box', 'Text']);
+    // minCount 2 no longer reports a plain pair: fewer than 3 must stand out (PER-23 R1); the floor still applies
     const two = await p.run({ detect: { minCount: 2 } });
-    assert.equal(kind(two, 'em').count, 2);
+    assert.equal(kind(two, 'em'), undefined);
+    assert.equal(kind(await p.run({ detect: { minCount: 5 } }), 'span'), undefined);
     assert.match(btn.sampleHtml, /^<button/);
     assert.ok(btn.rect.width > 0 && btn.rect.height > 0);
   });
@@ -1479,8 +1481,8 @@ test('PER-21 blocker 3: a discarded wrapper does not demote its part', { skip },
 
 test('PER-21 blocker 4: an even-sized group uses the true median for the list-unit gate', { skip }, async (t) => {
   const tile = (w) => `<div style="display:inline-block;height:10px;width:${w}px"><i></i><i></i></div>`;
-  const p = await pageOf(t, tile(10) + tile(60));
-  assert.deepEqual(await namesOf(p, 2), []);
+  const p = await pageOf(t, tile(10) + tile(10) + tile(60) + tile(60)); // four tiles: the gate drops a pair before the median (PER-23 R1)
+  assert.deepEqual(await namesOf(p), []);
 });
 
 test('PER-21 blocker 5/6/7: mixed-case hashes, Mui- prefixes, utility digits and long repeats', { skip }, async (t) => {
@@ -1542,7 +1544,9 @@ for (const cls of ['', 'Decoy']) {
     await addDecoy(p, cls);
     const r = await detectFam(p);
     const labels = r.clusters.filter((c) => c.name.startsWith('Label'));
-    assert.deepEqual(labels.map((c) => [c.count, star(c)]), [[2, []], [2, []], [2, []]]);
+    // the three 2-member Label groups no longer stand out (PER-23 R1): none is reported, and no span family of 6 or more forms
+    assert.deepEqual(labels, []);
+    assert.deepEqual(r.clusters.filter((c) => c.fingerprint.startsWith('span|') && star(c).length && c.count >= 6), []);
     for (const n of ['Tab', 'IssueRow', 'Cell', 'Link']) assert.deepEqual([byName(r, n).count, byName(r, n).id], [byName(before, n).count, byName(before, n).id], n);
     await dropDecoy(p);
     const after = await detectFam(p);
@@ -1571,11 +1575,10 @@ for (const level of ['restyle', 'reshape', 'replace']) {
 test('PER-22 R5: a saved fingerprint without * marks what it did; panel counts of a family with one saved variant', { skip }, async (t) => {
   for (const level of ['restyle', 'replace']) {
     const p = await open(t, FAMILY);
-    await addDecoy(p, '');
-    const red = (await detectFam(p)).clusters.find((c) => c.name.startsWith('Label') && c.fingerprint.includes('rgb(200, 40, 40)'));
-    await dropDecoy(p);
     const family = byName(await detectFam(p), 'Label');
     assert.equal(family.count, 6);
+    // the family's only * is the background (field 22); a 2-member decoy no longer stands out to supply the red cluster (PER-23 R1)
+    const red = { fingerprint: family.fingerprint.split('|').map((x, i) => (i === 22 ? 'rgb(200, 40, 40)' : x)).join('|') };
     const rule = fpRule(red.fingerprint, level === 'restyle' ? {} : { level, template: '<span class="rep">{{text}}</span>' });
     assert.equal((await p.run({ sync: [rule] })).count, 2, `${level}: exactly the 2 red chips`);
     await p.frames(2);
@@ -1605,7 +1608,7 @@ test('PER-22 R1: a literal * in a role is not a wildcard: detect, outline and se
 });
 
 test('PER-22 R1: a tag name with a | gives no family and detect agrees with outline', { skip }, async (t) => {
-  const p = await pageOf(t, `${'<x|y class="Q" style="display:block;padding:4px;background:rgb(1,90,1)">a</x|y>'.repeat(2)}<x|y class="Q" style="display:block;padding:6px;background:rgb(1,90,1)">a</x|y>`);
+  const p = await pageOf(t, `${'<x|y class="Q" tabindex="0" style="display:block;padding:4px;background:rgb(1,90,1)">a</x|y>'.repeat(2)}<x|y class="Q" tabindex="0" style="display:block;padding:6px;background:rgb(1,90,1)">a</x|y>`);
   const r = await detectFam(p, 1);
   assert.ok(r.clusters.length >= 2 && r.clusters.every((c) => !c.fingerprint.includes('*')), r.clusters.map((c) => c.fingerprint).join('\n'));
 });
@@ -1660,4 +1663,173 @@ test('PER-22 R4: 10,000 elements with 900 variant groups are detected within 1.5
   const [ms, r] = await p.page.evaluate(([fn, msg]) => { const s = performance.now(); const out = globalThis.eval(`(${fn})`)(msg); return [performance.now() - s, out]; }, [pageforkComponents.toString(), { detect: { minCount: 3, limit: 30 } }]);
   console.log(`# detect on ${await p.page.evaluate(() => document.querySelectorAll('*').length)} elements, 900 variant groups: ${ms.toFixed(0)} ms, ${r.clusters.length} clusters`);
   assert.ok(ms < 1500, `${ms} ms`);
+});
+
+// ---- standing out, hidden and misread groups, and names (PER-23), on a synthetic page
+const STAND = readFileSync(new URL('./fixtures/detect-standout.html', import.meta.url), 'utf8');
+const tagsOf = async (p, c) => [...new Set((await membersOf(p, c)).map((m) => m.t))];
+const detectSO = (p, over = {}) => p.run({ detect: { limit: 100, ...over } });
+const reportedTags = async (p, r) => {
+  const out = [];
+  for (const c of r.clusters) out.push(...(await tagsOf(p, c)));
+  return out;
+};
+const byTag = async (p, r, k) => {
+  for (const c of r.clusters) if ((await tagsOf(p, c)).includes(k)) return c;
+  return undefined;
+};
+
+for (const [label, harness] of [['page world', (t) => open(t, STAND)], ['isolated world', (t) => iso(t, STAND)]]) {
+  test(`PER-23: the primary action ranks in the top 3 as Button, the search field is a SearchField, and hidden, off-page and plain singletons are left out (${label})`, { skip }, async (t) => {
+    const p = await harness(t);
+    const r = await detectSO(p);
+    const top = [];
+    for (const c of r.clusters.slice(0, 3)) top.push(...(await tagsOf(p, c)));
+    assert.ok(top.includes('primary'), `top 3 are ${top}`);
+    const primary = await byTag(p, r, 'primary');
+    const search = await byTag(p, r, 'search');
+    assert.deepEqual([primary.name, primary.count], ['Button', 1]);
+    assert.deepEqual([search.name, search.count], ['SearchField', 1]);
+    const seen = await reportedTags(p, r);
+    for (const k of ['skip', 'off', 'box', 'plain', 'sk1', 'sk2']) assert.ok(!seen.includes(k), `${k} is not reported`);
+    assert.ok(seen.includes('hbtn'), 'the header buttons are reported');
+    assert.deepEqual(r.clusters.map((c) => c.name).filter((n) => /^(Transform|AppearanceNone|Inline|Block)/.test(n)), [], 'no cluster is named from a utility class');
+  });
+}
+
+test('PER-23: names and ids are the same in the page and isolated worlds', { skip }, async (t) => {
+  const a = await detectSO(await open(t, STAND));
+  const b = await detectSO(await iso(t, STAND));
+  assert.deepEqual(a.clusters.map((c) => [c.id, c.name, c.count]), b.clusters.map((c) => [c.id, c.name, c.count]));
+});
+
+test('PER-23 R3: the skip link and the off-page link are dropped by the visibility and page reads, not by the gate', { skip }, async (t) => {
+  const p = await open(t, STAND);
+  assert.ok(!(await reportedTags(p, await detectSO(p))).includes('skip'));
+  await p.page.evaluate(() => { document.querySelector('.skip').style.opacity = '1'; document.querySelector('.off').style.left = '0'; });
+  const seen = await reportedTags(p, await detectSO(p));
+  assert.ok(seen.includes('skip') && seen.includes('off'), `${seen}`);
+});
+
+test('PER-23 R3: a group is dropped only when more than half of its members are transparent or off the page', { skip }, async (t) => {
+  const link = (extra = '') => `<a href="#x" style="display:inline-block;padding:6px 10px;background:rgb(31,136,61);color:#fff;border-radius:4px;${extra}" data-t="g">go</a>`;
+  const count = async (html, minCount) => (await detectSO(await pageOf(t, html), { minCount })).clusters.length;
+  const off = 'position:relative;left:-9999px'; // relative keeps the display, so all the links share one fingerprint
+  assert.equal(await count(link() + link('opacity:0'), 1), 1, '1 of 2 transparent is kept');
+  assert.equal(await count(link() + link('opacity:0') + link('opacity:0'), 1), 0, '2 of 3 transparent is dropped');
+  assert.equal(await count(link() + link(off), 1), 1, '1 of 2 off the page is kept');
+  assert.equal(await count(link() + link(off) + link(off), 1), 0, '2 of 3 off the page is dropped');
+});
+
+test('PER-23 R3: placeholder is matched per class token; skeleton classes and aria-busy still drop their groups', { skip }, async (t) => {
+  const span = (cls, extra = '') => `<span class="${cls}" style="display:inline-block;width:60px;height:14px;background:#ddd;border-radius:4px;${extra}"></span>`;
+  const names = async (html) => (await detectSO(await pageOf(t, html))).clusters.length;
+  assert.equal(await names(span('placeholder:text-gray-500').repeat(3)), 1);
+  assert.equal(await names(span('MuiSkeleton-text').repeat(3)), 0);
+  assert.equal(await names(span('skeleton').repeat(3)), 0);
+  assert.equal(await names(`<div aria-busy="true">${span('c').repeat(3)}</div>`), 0);
+});
+
+test('PER-23 R2: strong fills, by chroma, by distance from the page background, by alpha and in oklch', { skip }, async (t) => {
+  const link = (bg) => `<a href="#x" style="display:inline-block;padding:6px 10px;background:${bg};color:#fff;border-radius:4px" data-t="s">go</a>`;
+  // a strong singleton outranks a weak one beside it, whatever order they come in
+  // the weak control is the larger box, so it ranks first unless the fill under test is strong
+  const strong = async (bg, body = '') => {
+    const weak = '<a href="#w" style="display:inline-block;padding:10px 20px;background:rgb(230,230,230);color:#000;border-radius:4px" data-t="w">w</a>';
+    const p = await pageOf(t, `<style>body{${body}}</style>${weak}${link(bg)}`);
+    const r = await detectSO(p);
+    return (await tagsOf(p, r.clusters[0])).includes('s');
+  };
+  assert.equal(await strong('rgb(31,136,61)'), true, 'chroma');
+  assert.equal(await strong('rgb(17,17,17)'), true, 'dark on a white body');
+  assert.equal(await strong('rgba(20,23,26,0.5)'), false, 'alpha 0.5 is not above 0.5');
+  assert.equal(await strong('oklch(0.623 0.214 259.815)'), true, 'oklch through the canvas');
+  assert.equal(await strong('rgb(17,17,17)', 'background:rgb(17,17,17)'), false, 'dark on a dark body');
+  assert.equal(await strong('rgb(17,17,17)', 'background:transparent'), true, 'a transparent body counts as white');
+});
+
+test('PER-23 R4: form fields are named SearchField, Select or TextField; hidden, checkbox and radio singletons are not reported', { skip }, async (t) => {
+  const field = '<select style="margin:4px"><option>a</option></select><textarea style="margin:4px"></textarea><input type="email" style="margin:4px"><input aria-label="Search" style="margin:4px;padding:9px"><input type="hidden"><input type="checkbox"><input type="radio">';
+  const r = await detectSO(await pageOf(t, field));
+  const name = (tag, f = (c) => true) => r.clusters.find((c) => c.fingerprint.startsWith(`${tag}|`) && f(c))?.name;
+  assert.equal(name('select'), 'Select');
+  assert.equal(r.clusters.filter((c) => /^(textarea|input)\|/.test(c.fingerprint)).map((c) => c.name).sort().join(), 'SearchField,TextField,TextField-2');
+  assert.equal(r.clusters.some((c) => /^input\|checkbox|radio|hidden/.test(c.fingerprint)), false);
+  assert.equal(r.clusters.length, 4, r.clusters.map((c) => c.name).join());
+});
+
+test('PER-23 R4: Button needs at most 4 descendants, and our own inserts do not count', { skip }, async (t) => {
+  const span = (n) => `<span tabindex="0" style="display:inline-block;padding:6px 10px;background:rgb(31,136,61);color:#fff;border-radius:4px">go${'<i></i>'.repeat(n)}</span>`;
+  assert.equal((await detectSO(await pageOf(t, span(4)))).clusters[0].name, 'Button');
+  assert.notEqual((await detectSO(await pageOf(t, span(5)))).clusters[0].name, 'Button');
+  const p = await iso(t, `<!doctype html><style>body{margin:0}</style>${span(4)}`);
+  const fp = (await detectSO(p)).clusters[0].fingerprint;
+  await p.run({ sync: [fpRule(fp, { level: 'reshape', position: 'append', template: '<i>+</i>' })] });
+  await p.frames(2);
+  assert.equal((await detectSO(p)).clusters[0].name, 'Button');
+});
+
+test('PER-23 R4: an element styled by utility classes is not named from them; a component class still names it', { skip }, async (t) => {
+  const util = 'inline-flex items-center px-3 py-1.5 rounded-md bg-green-700 text-white font-medium transform';
+  const a = (cls) => `<a href="#x" class="${cls}" style="display:inline-block;padding:6px 10px;background:rgb(31,136,61);color:#fff;border-radius:4px">go</a>`;
+  assert.equal((await detectSO(await pageOf(t, a(util)))).clusters[0].name, 'Button');
+  assert.equal((await detectSO(await pageOf(t, a('Primary-cta')))).clusters[0].name, 'PrimaryCta');
+});
+
+test('PER-23 R1: minCount sets the floor; the default is 1', { skip }, async (t) => {
+  const p = await open(t, STAND);
+  const base = await reportedTags(p, await detectSO(p));
+  assert.ok(base.includes('search') && base.includes('primary'));
+  assert.deepEqual(await reportedTags(p, await detectSO(p, { minCount: 1 })), base);
+  const three = await reportedTags(p, await detectSO(p, { minCount: 3 }));
+  assert.ok(!three.includes('search') && !three.includes('primary'));
+});
+
+test('PER-23: detect_components takes minCount 1 and rejects 0', async () => {
+  const { TOOLS } = await import('../bridge/tools.js');
+  const shape = TOOLS.find((x) => x.name === 'detect_components').shape;
+  const { z } = await import('zod');
+  const schema = z.object(shape);
+  const tab = { tab: 1 };
+  assert.equal(schema.parse(tab).minCount, 1);
+  assert.equal(schema.parse({ ...tab, minCount: 1 }).minCount, 1);
+  assert.throws(() => schema.parse({ ...tab, minCount: 0 }));
+});
+
+test('PER-23: restyling, reshaping and outlining each cluster leaves detect\'s order unchanged with the singletons present', { skip }, async (t) => {
+  const p = await iso(t, STAND);
+  const list = async () => listOf(await detectSO(p));
+  const base = await list();
+  const clusters = (await detectSO(p)).clusters;
+  await p.page.addStyleTag({ content: '[data-pagefork-c="x"]{padding:23px!important;font-size:31px!important;background:rgb(1,2,3)!important;width:1px!important;height:1px!important;opacity:0!important;position:relative!important;left:-99999px!important;top:-99999px!important}' });
+  for (const c of clusters) {
+    await p.run({ sync: [fpRule(c.fingerprint, { name: 'x' })] });
+    await p.frames(2);
+    assert.deepEqual(await list(), base, `restyle ${c.name}`);
+  }
+  for (const position of ['before', 'after', 'prepend', 'append']) {
+    for (const c of clusters) {
+      await p.run({ sync: [fpRule(c.fingerprint, { level: 'reshape', position, template: '<i>+</i>' })] });
+      await p.frames(2);
+      assert.deepEqual(await list(), base, `${position} ${c.name}`);
+    }
+  }
+  await p.run({ sync: [] });
+  await p.run({ outline: { fingerprint: clusters[0].fingerprint } });
+  assert.deepEqual(await list(), base);
+});
+
+test('PER-23: 10,000 elements are detected within 1.5 s at the default minCount, and as 10,000 distinct filled buttons', { skip }, async (t) => {
+  const time = async (html, msg) => {
+    const p = await open(t, html);
+    const ms = await p.page.evaluate(([fn, m]) => { const s = performance.now(); globalThis.eval(`(${fn})`)(m); return performance.now() - s; }, [pageforkComponents.toString(), msg]);
+    return ms;
+  };
+  let rows = '<!doctype html><body>';
+  for (let i = 0; i < 1000; i++) rows += `<div style="padding:${i % 7}px;background:#eee"><a href="#r${i}" style="padding:2px">a</a><span style="background:#ddd;padding:1px">x</span><span>y</span><i>1</i><i>2</i><b>3</b><b>4</b><em>5</em><em>6</em></div>`;
+  let btns = '<!doctype html><body>';
+  for (let i = 0; i < 10000; i++) btns += `<button style="padding:4px;background:rgb(${i % 256},${(i * 7) % 256},${(i * 13) % 256})">b</button>`;
+  const [a, b] = [await time(rows, { detect: { limit: 30 } }), await time(btns, { detect: { limit: 30 } })];
+  console.log(`# default minCount: ${a.toFixed(0)} ms on 10,000 elements; ${b.toFixed(0)} ms on 10,000 distinct filled buttons`);
+  assert.ok(a < 1500 && b < 1500, `${a} ${b}`);
 });

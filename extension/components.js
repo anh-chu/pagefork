@@ -5,7 +5,7 @@
 // must not reference anything outside itself.
 // Messages: { check: selector, templates?: [string] } -> { count, forms } | { error } | { templateError };
 // { checkFingerprint: f, templates? } -> the same, counting the elements whose fingerprint is f;
-// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, weight, fingerprint, selector, sampleHtml, rect }] }, best first: repeated units a designer sees (rows, cards) before small parts; hidden, loading and bare-text groups and same-box wrappers are left out (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
+// { detect: { minCount, limit } } -> { clusters: [{ id, name, count, weight, fingerprint, selector, sampleHtml, rect }] }, best first: repeated units a designer sees (rows, cards) before small parts; a group of one or two is reported only when it stands out (a filled or bordered control, a form field); transparent, off-page, hidden, loading and bare-text groups and same-box wrappers are left out (selector may be scoped to a stable ancestor, id or landmark; sampleHtml and rect are a representative member's: shown, in main, with text, in view first);
 // { inventory: { fingerprints } } -> { counts: { [ruleId]: n }, clusters: { [f]: { members, marked } } } (read only);
 // { outline: { fingerprint } | { ids } | { name } | null, scroll? } -> { count } (marks a cluster's members, or the instances of the rules with those ids, with data-pagefork-o; a name needs no write);
 // { captureAfter: { id } } -> { count, rect, rendered } | { count: 0 } (read only, apart from scrolling the instance into view; the design export's "after");
@@ -129,12 +129,14 @@ export function pageforkComponents(msg) {
     const out = new Map();
     out.info = new Map();
     out.rect = new Map();
+    out.clear = new Set();
     try {
       for (const el of els) {
         const f = fpRaw(el);
         out.set(el, f);
         if (weigh && f !== null) {
           out.rect.set(el, el.getBoundingClientRect());
+          if (!el.checkVisibility({ opacityProperty: true })) out.clear.add(el); // opacity is read bare too: a restyle rule may fade a member
           if (!out.info.has(f)) out.info.set(f, weigh(el));
         }
       }
@@ -189,7 +191,7 @@ export function pageforkComponents(msg) {
   };
 
   if (msg.detect !== undefined) {
-    const { minCount = 3, limit = 30 } = msg.detect;
+    const { minCount = 1, limit = 30 } = msg.detect;
     if (!document.body) return { clusters: [] };
     // Elements inside an <svg> are never members (the <svg> itself may be).
     const els = [...document.body.querySelectorAll('*')].filter((e) => !e.closest(OURS) && !e.closest(`[${HID}]`) && !e.parentElement?.closest('svg'));
@@ -293,13 +295,42 @@ export function pageforkComponents(msg) {
     // text), when a member is a loading placeholder, or when it is bare text. Kept: weight, interactive, a role, or a
     // list unit (members sharing a parent, structure inside, median area of 400px² or more).
     const SKELETON = /skeleton|shimmer|placeholder|loading/i;
+    // A strong fill: opaque and saturated, or far from the page background. rgb() is parsed exactly; other colour
+    // syntaxes (oklch, lab, color()) take their rgb from a canvas and their alpha from the string (a canvas rounds alpha to 8 bits).
+    let canvas = null;
+    const parse = (c) => {
+      const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c);
+      if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+      canvas ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = '#000';
+      canvas.fillStyle = c;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+      const al = /\/\s*([\d.]+)(%?)\s*\)$/.exec(c);
+      return [r, g, b, al ? (al[2] ? +al[1] / 100 : +al[1]) : 1];
+    };
+    let page = null;
+    const strong = (bg) => {
+      const [r, g, b, a] = parse(bg);
+      if (!(a > 0.5)) return false;
+      if (!page) {
+        const p = parse(getComputedStyle(document.body).backgroundColor);
+        page = p[3] === 0 ? [255, 255, 255] : p;
+      }
+      const lum = (x, y, z) => (0.2126 * x + 0.7152 * y + 0.0722 * z) / 255;
+      return Math.max(r, g, b) - Math.min(r, g, b) >= 60 || Math.abs(lum(r, g, b) - lum(...page)) >= 0.5;
+    };
     const info = new Map();
     for (const [f, m] of groups) {
       if (m.length < minCount) continue;
       const { weight, interactive } = read.info.get(f);
       const rects = m.map((e) => read.rect.get(e));
       if (rects.filter((r) => r.width <= 2 || r.height <= 2).length * 2 > m.length) continue;
-      if (m.some((e) => SKELETON.test(e.getAttribute('class') ?? '') || e.closest('[aria-busy="true"]'))) continue;
+      if (rects.filter((r) => r.right + scrollX <= 0 || r.bottom + scrollY <= 0).length * 2 > m.length) continue; // off the page (skip links)
+      if (m.filter((e) => read.clear.has(e)).length * 2 > m.length) continue; // transparent
+      // a class token names a placeholder (skeleton, MuiSkeleton-text); a utility variant (placeholder:text-gray) does not
+      if (m.some((e) => [...e.classList].some((t) => !t.includes(':') && SKELETON.test(t)) || e.closest('[aria-busy="true"]'))) continue;
       const role = roleOf(m[0]);
       const kids = [...m[0].querySelectorAll('*')].filter((e) => !e.closest(OURS)).length;
       const shared = new Map();
@@ -310,7 +341,10 @@ export function pageforkComponents(msg) {
       const unit = [...shared.values()].some((n) => n >= 2) && kids >= 2 && area >= 400;
       if (!(weight > 0 || interactive || role || unit)) continue;
       if (weight <= 1 && !kids && !interactive && !role && !m[0].classList.length) continue;
-      info.set(f, { m, weight, interactive, unit, area });
+      // Fewer than 3 must stand out: a painted control (filled or bordered and clickable) or a form field.
+      const field = m[0].matches('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea');
+      if (m.length < 3 && !((interactive && weight >= 2) || field)) continue;
+      info.set(f, { m, weight, interactive, unit, area, field, primary: interactive && strong(read.get(m[0]).split('|')[22] ?? '') });
     }
     // Wrappers: when every member of W holds a member of P, in equal numbers, and W's first member has P's box or
     // reaches it through only-children, one of the pair is reported (the inner one when it carries more, else the
@@ -364,7 +398,7 @@ export function pageforkComponents(msg) {
       const [g] = holders(f, p); // the nearest cluster of the same size; a discarded one demotes nothing
       if (g !== undefined && !dropped.has(g) && nested(info.get(g), p, false)) partOf.add(f);
     }
-    const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0);
+    const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0) + (v.primary ? 2 : 0) + (v.field ? 1.5 : 0) - (v.m.length < 3 && !v.primary && !v.field ? 2 : 0);
     const big = [...info]
       .filter(([f]) => !dropped.has(f))
       .map(([f, v]) => [f, v.m, score(f, v)])
@@ -412,7 +446,7 @@ export function pageforkComponents(msg) {
     const words = (t) => t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
     const pascal = (ws) => ws.map((w) => upper(w.toLowerCase())).join('');
     // Utility and state classes (Tailwind-like, layout helpers, modifiers) say nothing about what a component is.
-    const UTILITY = /[:[\]/!.]|^-?(text|bg|p[xytrbl]?|m[xytrbl]?|w|h|min|max|size|flex|grid|inline|block|hidden|rounded|shadow|border|font|leading|tracking|items|justify|content|self|place|gap|space|cursor|transition|duration|ease|whitespace|truncate|overflow|relative|absolute|fixed|sticky|static|top|left|right|bottom|inset|z|opacity|outline|ring|line-clamp|aspect|object|shrink|grow|basis|order|col|row|underline|uppercase|lowercase|capitalize|italic|select|pointer|sr|not|group|peer|wrap|break|align|list|d|float|clearfix)(-|$)|^(is-|has-)|--|^(tabular|lining|oldstyle|proportional|normal)-nums|^slashed-zero|^(diagonal|stacked)-fractions|^ordinal$/i;
+    const UTILITY = /[:[\]/!.]|^-?(text|bg|p[xytrbl]?|m[xytrbl]?|w|h|min|max|size|flex|grid|inline|block|hidden|rounded|shadow|border|font|leading|tracking|items|justify|content|self|place|gap|space|cursor|transition|duration|ease|whitespace|truncate|overflow|relative|absolute|fixed|sticky|static|top|left|right|bottom|inset|z|opacity|outline|ring|line-clamp|aspect|object|shrink|grow|basis|order|col|row|underline|uppercase|lowercase|capitalize|italic|select|pointer|sr|not|group|peer|wrap|break|align|list|d|float|clearfix|transform)(-|$)|^(is-|has-)|--|^(tabular|lining|oldstyle|proportional|normal)-nums|^slashed-zero|^(diagonal|stacked)-fractions|^ordinal$/i;
     // A class token as a name: a bundler's hash is cut (name__hash, prc-Block-Part-7fP-n, lAb7VG_root), a library prefix
     // dropped, and a part named after its block kept as the part (Timeline-TimelineBadge -> TimelineBadge).
     const fromToken = (t) => {
@@ -429,18 +463,24 @@ export function pageforkComponents(msg) {
     };
     const TAGS = { a: 'Link', li: 'ListItem', tr: 'Row', td: 'Cell', th: 'HeaderCell', img: 'Image', p: 'Paragraph', span: 'Text', div: 'Box', ul: 'List', ol: 'List', button: 'Button', svg: 'Icon', pre: 'CodeBlock', textarea: 'TextArea', h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading' };
     // The name a designer would use: a shared data-* component name, else a shared stable class, else the role or the tag.
-    const nameOf = (first, members) => {
+    const nameOf = (first, members, v) => {
       for (const a of ['data-component', 'data-testid', 'data-test-id', 'data-qa', 'data-agent-content']) {
         const v = first.getAttribute(a);
         if (!v || !members.every((m) => m.getAttribute(a) === v)) continue;
         const n = pascal(words(v.split(/[/:]/).filter(Boolean).at(-1) ?? '').filter((w) => !/\d/.test(w)));
         if (n) return n;
       }
-      const shared = [...first.classList].filter((t) => members.every((m) => m.classList.contains(t)) && stableToken(t.split('__')[0]) && !UTILITY.test(t)); // name__hash: the hash is cut, so only the name must be stable
+      // an element styled mostly by utility classes (Tailwind) has no component class to name it by
+      const all = [...first.classList];
+      const utilityStyled = all.length >= 5 && all.filter((t) => UTILITY.test(t) || /^[a-z]+(-[a-z0-9]+){1,2}$/.test(t)).length * 3 >= all.length * 2;
+      const shared = utilityStyled ? [] : all.filter((t) => members.every((m) => m.classList.contains(t)) && stableToken(t.split('__')[0]) && !UTILITY.test(t)); // name__hash: the hash is cut, so only the name must be stable
       for (const t of [...shared.filter((c) => c.endsWith('-root')).slice(-1), ...shared]) {
         const n = fromToken(t);
         if (n) return n;
       }
+      if (v.field) return /search/i.test(`${first.getAttribute('type')} ${first.getAttribute('aria-label')} ${first.getAttribute('placeholder')}`) ? 'SearchField' : first.localName === 'select' ? 'Select' : 'TextField';
+      // a filled or bordered clickable thing is a button whatever its tag (our own inserts don't count)
+      if (v.interactive && v.weight >= 2 && /^(a|div|span)$/.test(first.localName) && [...first.querySelectorAll('*')].filter((e) => !e.closest(OURS)).length <= 4) return 'Button';
       const role = first.getAttribute('role')?.trim();
       return role ? pascal(words(role)) : TAGS[first.localName] ?? pascal(words(first.localName));
     };
@@ -449,7 +489,7 @@ export function pageforkComponents(msg) {
       const common = [...first.classList].filter((t) => stableToken(t) && members.every((m) => m.classList.contains(t)));
       const pick = common.findLast((t) => t.endsWith('-root')) ?? common.reduce((best, t) => (t.length > (best?.length ?? 0) ? t : best), undefined);
       const role = roleOf(first);
-      const base = (nameOf(first, members) || (role ? upper(role) : upper(first.localName))).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
+      const base = (nameOf(first, members, info.get(f)) || (role ? upper(role) : upper(first.localName))).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
       // -2, -3 for a repeat; a base cut to fit its suffix can meet another name, so the first free one is taken
       let n = 1;
       let name = base;
