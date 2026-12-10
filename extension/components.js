@@ -225,7 +225,8 @@ export function pageforkComponents(msg) {
       const shared = new Map();
       for (const e of m) shared.set(e.parentElement, (shared.get(e.parentElement) ?? 0) + 1);
       const areas = rects.map((r) => r.width * r.height).sort((x, y) => x - y);
-      const area = areas[areas.length >> 1];
+      const mid = areas.length >> 1;
+      const area = areas.length % 2 ? areas[mid] : (areas[mid - 1] + areas[mid]) / 2; // the median, not the upper middle
       const unit = [...shared.values()].some((n) => n >= 2) && kids >= 2 && area >= 400;
       if (!(weight > 0 || interactive || role || unit)) continue;
       if (weight <= 1 && !kids && !interactive && !role && !m[0].classList.length) continue;
@@ -233,7 +234,7 @@ export function pageforkComponents(msg) {
     }
     // Wrappers: when every member of W holds a member of P, in equal numbers, and W's first member has P's box or
     // reaches it through only-children, one of the pair is reported (the inner one when it carries more, else the
-    // outer). Any other 1:1 containment makes P a part of W, which ranks lower.
+    // outer). Any other 1:1 containment in the nearest reported cluster of equal size makes P a part of it, which ranks lower.
     const owner = new Map();
     for (const [f, v] of info) for (const e of v.m) owner.set(e, f);
     const sameBox = (a, b) => {
@@ -249,17 +250,36 @@ export function pageforkComponents(msg) {
       }
       return false;
     };
+    // The clusters, other than f, with as many members as p that have a member above p's first member.
+    const holders = (f, p) => {
+      const gs = new Set();
+      for (let a = p.m[0].parentElement; a && a !== document.body; a = a.parentElement) {
+        const g = owner.get(a);
+        if (g !== undefined && g !== f && info.get(g).m.length === p.m.length) gs.add(g);
+      }
+      return gs;
+    };
+    // Every member of outer holds a member of p, no member twice; with tight, at p's box or through only-children.
+    const nested = (outer, p, tight) => {
+      const used = new Set();
+      for (const w of outer.m) {
+        const hit = p.m.find((e) => !used.has(e) && e !== w && w.contains(e) && (!tight || sameBox(w, e) || onlyChild(w, e)));
+        if (!hit) return false;
+        used.add(hit);
+      }
+      return true;
+    };
     const dropped = new Set();
+    for (const [f, p] of info) {
+      for (const g of holders(f, p)) {
+        const outer = info.get(g);
+        if (nested(outer, p, true)) dropped.add(p.weight > outer.weight || (p.weight === outer.weight && p.interactive && !outer.interactive) ? g : f);
+      }
+    }
     const partOf = new Set();
     for (const [f, p] of info) {
-      let w = null;
-      for (let a = p.m[0].parentElement; a && a !== document.body && !w; a = a.parentElement) if (owner.has(a) && owner.get(a) !== f) w = a;
-      if (!w) continue;
-      const g = owner.get(w);
-      const outer = info.get(g);
-      if (outer.m.length !== p.m.length || !p.m.every((e) => outer.m.some((o) => o.contains(e)))) continue;
-      if (sameBox(w, p.m[0]) || onlyChild(w, p.m[0])) dropped.add(p.weight > outer.weight || (p.weight === outer.weight && p.interactive && !outer.interactive) ? g : f);
-      else partOf.add(f);
+      const [g] = holders(f, p); // the nearest cluster of the same size; a discarded one demotes nothing
+      if (g !== undefined && !dropped.has(g) && nested(info.get(g), p, false)) partOf.add(f);
     }
     const score = (f, v) => v.weight + (v.unit ? 2 : 0) + Math.max(0, Math.min(4, Math.log10(Math.max(1, v.area)) - 1.5)) + Math.min(1.5, Math.log10(v.m.length)) - (partOf.has(f) ? 1.5 : 0);
     const big = [...info]
@@ -318,12 +338,14 @@ export function pageforkComponents(msg) {
     const words = (t) => t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
     const pascal = (ws) => ws.map((w) => upper(w.toLowerCase())).join('');
     // Utility and state classes (Tailwind-like, layout helpers, modifiers) say nothing about what a component is.
-    const UTILITY = /[:[\]/!.]|^-?(text|bg|p[xytrbl]?|m[xytrbl]?|w|h|min|max|size|flex|grid|inline|block|hidden|rounded|shadow|border|font|leading|tracking|items|justify|content|self|place|gap|space|cursor|transition|duration|ease|whitespace|truncate|overflow|relative|absolute|fixed|sticky|static|top|left|right|bottom|inset|z|opacity|outline|ring|line-clamp|aspect|object|shrink|grow|basis|order|col|row|underline|uppercase|lowercase|capitalize|italic|select|pointer|sr|not|group|peer|wrap|break|align|list|d|float|clearfix)(-|$)|^(is-|has-)|--/i;
+    const UTILITY = /[:[\]/!.]|^-?(text|bg|p[xytrbl]?|m[xytrbl]?|w|h|min|max|size|flex|grid|inline|block|hidden|rounded|shadow|border|font|leading|tracking|items|justify|content|self|place|gap|space|cursor|transition|duration|ease|whitespace|truncate|overflow|relative|absolute|fixed|sticky|static|top|left|right|bottom|inset|z|opacity|outline|ring|line-clamp|aspect|object|shrink|grow|basis|order|col|row|underline|uppercase|lowercase|capitalize|italic|select|pointer|sr|not|group|peer|wrap|break|align|list|d|float|clearfix)(-|$)|^(is-|has-)|--|^(tabular|lining|oldstyle|proportional|normal)-nums|^slashed-zero|^(diagonal|stacked)-fractions|^ordinal$/i;
     // A class token as a name: a bundler's hash is cut (name__hash, prc-Block-Part-7fP-n, lAb7VG_root), a library prefix
     // dropped, and a part named after its block kept as the part (Timeline-TimelineBadge -> TimelineBadge).
     const fromToken = (t) => {
       let segs = t.split('__')[0].replace(/^(Mui|Kui|Joy)(?=[A-Z])/, '').split(/[-_]/).filter(Boolean);
       while (segs.length && (/\d/.test(segs[0]) || segs[0].length <= 2)) segs.shift();
+      while (segs.length > 1 && /^[A-Za-z]{4,8}$/.test(segs[0]) && (segs[0].slice(1).match(/[A-Z]/g) ?? []).length >= 2) segs.shift(); // a mixed-case hash (aBcDeF)
+      if (segs.length > 1 && /^(Mui|Kui|Joy)$/.test(segs[0])) segs.shift();
       const cut = segs.findIndex((w) => /\d/.test(w));
       if (cut >= 0) segs = segs.slice(0, cut);
       if (segs.length > 1 && /^(prc|components)$/i.test(segs[0])) segs.shift();
@@ -356,6 +378,7 @@ export function pageforkComponents(msg) {
       const base = (nameOf(first, members) || (role ? upper(role) : upper(first.localName))).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
       const n = (taken.get(base) ?? 0) + 1;
       taken.set(base, n);
+      const name = n === 1 ? base : `${base.slice(0, 36 - String(n).length - 1)}-${n}`;
       // A tag path (tag names only, never classes or ids) that matches the members and nothing else, if there is one.
       const explicit = first.getAttribute('role')?.trim();
       const last = [first.localName, ...(explicit ? [`${first.localName}[role="${explicit.replace(/["\\]/g, '\\$&')}"]`] : [])];
@@ -366,7 +389,7 @@ export function pageforkComponents(msg) {
       const rect = sample.getBoundingClientRect();
       return {
         id: hash([f]).toString(36),
-        name: n === 1 ? base : `${base}-${n}`,
+        name,
         count: members.length,
         weight: read.info.get(f).weight,
         fingerprint: f,

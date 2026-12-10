@@ -1445,3 +1445,51 @@ test('PER-21: a class token becomes a name: hashes, library prefixes, repeats an
   assert.equal(await names('x', 'data-component="Foo/Bar-Baz"'), 'BarBaz');
   assert.ok((await names(`Long${'Abc'.repeat(20)}`)).length <= 36);
 });
+
+// ---- PER-21 review blockers: wrappers, demotion, median, names
+const pageOf = (t, body) => open(t, `<!doctype html><style>body{margin:0}*{box-sizing:border-box}</style>${body}`);
+const namesOf = async (p, minCount = 3) => (await p.run({ detect: { minCount, limit: 100 } })).clusters.map((c) => c.name);
+const wrap = 'style="position:relative;width:100px;height:30px;background:#eee;border-radius:4px;margin:4px"';
+const fill = (x, extra = '') => `<span class="${x}" style="position:absolute;left:0;top:0;width:100px;height:30px;${extra}">t</span>`;
+
+test('PER-21 blocker 1: a wrapper cluster whose members do not each hold a part is not paired with it', { skip }, async (t) => {
+  const part = (c) => fill('Part', c);
+  const p = await pageOf(t, `<div class="Wrapper" ${wrap}>${part('')}${part('')}</div><div class="Wrapper" ${wrap}>${part('')}${fill('Filler', 'color:red')}</div><div class="Wrapper" ${wrap}>${fill('Filler', 'color:red')}${fill('Filler', 'color:red')}</div>`);
+  const names = await namesOf(p);
+  assert.ok(names.includes('Wrapper') && names.includes('Part'), `${names}`);
+});
+
+test('PER-21 blocker 2: a nearer cluster with another count does not hide a wrapper pair', { skip }, async (t) => {
+  const mid = (pad) => `<div class="Middle" role="group" ${pad ? '' : 'style="width:100px;height:30px"'}><a href="#" class="Part" style="display:block;${pad ? 'padding:5px' : ''}">x</a></div>`;
+  const w = `<div class="Wrapper" style="width:120px;height:50px;padding:10px;background:#eee;border-radius:4px;margin:4px">${mid(false)}</div>`;
+  const p = await pageOf(t, w.repeat(3) + mid(true));
+  const names = await namesOf(p);
+  assert.ok(names.includes('Wrapper') !== names.includes('Part'), `one of the pair: ${names}`);
+});
+
+test('PER-21 blocker 3: a discarded wrapper does not demote its part', { skip }, async (t) => {
+  const w = '<div class="Wrapper" style="position:relative;width:100px;height:60px;background:#eee;border-radius:4px;margin:4px"><button class="Winner" style="position:absolute;left:0;top:0;width:100px;height:60px;border:0;background:#ccc;border-radius:4px"></button><span class="Part" style="position:absolute;left:5px;top:5px;width:30px;height:20px;background:#ccd;border-radius:3px"></span></div>';
+  const ctl = (i) => `<span class="Control" style="display:inline-block;width:30px;height:20px;padding:${i}px;background:#ccd;border-radius:3px"></span>`;
+  const p = await pageOf(t, w.repeat(3) + ctl(1) + ctl(1) + ctl(1));
+  const names = await namesOf(p);
+  assert.ok(names.indexOf('Part') >= 0 && names.indexOf('Part') < names.indexOf('Control'), `${names}`);
+});
+
+test('PER-21 blocker 4: an even-sized group uses the true median for the list-unit gate', { skip }, async (t) => {
+  const tile = (w) => `<div style="display:inline-block;height:10px;width:${w}px"><i></i><i></i></div>`;
+  const p = await pageOf(t, tile(10) + tile(60));
+  assert.deepEqual(await namesOf(p, 2), []);
+});
+
+test('PER-21 blocker 5/6/7: mixed-case hashes, Mui- prefixes, utility digits and long repeats', { skip }, async (t) => {
+  const group = (cls, color = '') => `<div class="${cls}" style="padding:9px;background:#eee;${color}">x</div>`.repeat(3);
+  assert.deepEqual(await namesOf(await pageOf(t, group('aBcDeF_Card'))), ['Card']);
+  assert.deepEqual(await namesOf(await pageOf(t, group('Mui-Card-root'))), ['Card']);
+  const b = (cls) => `<button class="${cls}">x</button>`.repeat(3);
+  assert.deepEqual(await namesOf(await pageOf(t, b('tabular-nums'))), ['Button']);
+  const long = `Long${'Abc'.repeat(20)}`;
+  const names = await namesOf(await pageOf(t, group(long) + group(long, 'color:red')));
+  assert.equal(names.length, 2);
+  for (const n of names) assert.match(n, /^[A-Za-z0-9_-]{1,36}$/);
+  assert.equal(names[1].endsWith('-2'), true);
+});
