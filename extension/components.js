@@ -276,6 +276,9 @@ export function pageforkComponents(msg) {
         if (nested(outer, p, true)) dropped.add(p.weight > outer.weight || (p.weight === outer.weight && p.interactive && !outer.interactive) ? g : f);
       }
     }
+    // ponytail: pairing and demotion look only at clusters of equal count above a part's first member, so nested wrappers
+    // of one kind (a wrapper inside a wrapper) or a demotion behind a discarded wrapper can be misjudged. Upgrade path:
+    // match members one to one across every ancestor cluster.
     const partOf = new Set();
     for (const [f, p] of info) {
       const [g] = holders(f, p); // the nearest cluster of the same size; a discarded one demotes nothing
@@ -287,7 +290,7 @@ export function pageforkComponents(msg) {
       .map(([f, v]) => [f, v.m, score(f, v)])
       .sort((a, b) => b[2] - a[2] || b[1].length - a[1].length)
       .slice(0, limit);
-    const taken = new Map();
+    const taken = new Set();
     const hits = new Map(); // querySelectorAll by selector for this detect: scope strings recur across clusters
     const exact = (sel, members) => {
       let hit;
@@ -344,7 +347,7 @@ export function pageforkComponents(msg) {
     const fromToken = (t) => {
       let segs = t.split('__')[0].replace(/^(Mui|Kui|Joy)(?=[A-Z])/, '').split(/[-_]/).filter(Boolean);
       while (segs.length && (/\d/.test(segs[0]) || segs[0].length <= 2)) segs.shift();
-      while (segs.length > 1 && /^[A-Za-z]{4,8}$/.test(segs[0]) && (segs[0].slice(1).match(/[A-Z]/g) ?? []).length >= 2) segs.shift(); // a mixed-case hash (aBcDeF)
+      while (segs.length > 1 && /^[A-Za-z]{4,8}$/.test(segs[0]) && (segs[0].slice(1).match(/[A-Z]/g) ?? []).length >= 2 && /[a-z]/.test(segs[0].slice(1))) segs.shift(); // a mixed-case hash (aBcDeF), not an acronym (HTTP)
       if (segs.length > 1 && /^(Mui|Kui|Joy)$/.test(segs[0])) segs.shift();
       const cut = segs.findIndex((w) => /\d/.test(w));
       if (cut >= 0) segs = segs.slice(0, cut);
@@ -376,9 +379,11 @@ export function pageforkComponents(msg) {
       const pick = common.findLast((t) => t.endsWith('-root')) ?? common.reduce((best, t) => (t.length > (best?.length ?? 0) ? t : best), undefined);
       const role = roleOf(first);
       const base = (nameOf(first, members) || (role ? upper(role) : upper(first.localName))).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 36) || 'Component';
-      const n = (taken.get(base) ?? 0) + 1;
-      taken.set(base, n);
-      const name = n === 1 ? base : `${base.slice(0, 36 - String(n).length - 1)}-${n}`;
+      // -2, -3 for a repeat; a base cut to fit its suffix can meet another name, so the first free one is taken
+      let n = 1;
+      let name = base;
+      while (taken.has(name)) name = `${base.slice(0, 36 - String(++n).length - 1)}-${n}`;
+      taken.add(name);
       // A tag path (tag names only, never classes or ids) that matches the members and nothing else, if there is one.
       const explicit = first.getAttribute('role')?.trim();
       const last = [first.localName, ...(explicit ? [`${first.localName}[role="${explicit.replace(/["\\]/g, '\\$&')}"]`] : [])];

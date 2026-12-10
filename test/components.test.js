@@ -1492,4 +1492,9 @@ test('PER-21 blocker 5/6/7: mixed-case hashes, Mui- prefixes, utility digits and
   assert.equal(names.length, 2);
   for (const n of names) assert.match(n, /^[A-Za-z0-9_-]{1,36}$/);
   assert.equal(names[1].endsWith('-2'), true);
+  // an acronym is not a hash; two long bases cut to the same prefix still get different names
+  assert.deepEqual(await namesOf(await pageOf(t, group('HTTP_Card'))), ['HttpCard']);
+  const pre = `Card${'a'.repeat(30)}`;
+  const four = await namesOf(await pageOf(t, [['Xx', 'red', 'blue'], ['Yy', 'green', 'purple']].map(([e, a, b]) => group(pre + e, `color:${a}`) + group(pre + e, `color:${b}`)).join('')));
+  assert.equal(new Set(four).size, 4, four.join());
 });
