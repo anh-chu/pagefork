@@ -186,8 +186,18 @@ test('panel R1: rows post the outline; Before and After post the hold; Back post
   await p.page.selectOption('select[aria-label="Variant"]', 'roomy');
   await p.page.click('button[aria-label="Back"]');
   const { posts, messages } = await p.log();
-  assert.deepEqual(posts.filter((m) => m.hold !== undefined || m.outline !== undefined), [{ outline: { ids: ['e1'] } }, { hold: ['e1'] }, { hold: null }, { outline: null }]);
+  // the click's hover and focus outline the row first; the selection keeps it
+  assert.deepEqual(posts.filter((m) => m.hold !== undefined || m.outline !== undefined), [{ outline: { ids: ['e1'] } }, { outline: { ids: ['e1'] } }, { outline: { ids: ['e1'] } }, { hold: ['e1'] }, { hold: null }, { outline: null }]);
   assert.deepEqual(messages.find((m) => m.type === 'useVariant'), { type: 'useVariant', set: 'Calm', name: 'Card', variant: 'roomy', tabId: 1, url: 'https://a.com/' });
+});
+
+test('panel: pointing at a row outlines it on the page and leaving clears it; component rows by rule ids, found rows by fingerprint', { skip }, async (t) => {
+  const p = await open(t, 'rows');
+  await p.page.hover('.item:has-text("Badge")');
+  await p.page.hover('.item:has-text("Row")');
+  await p.page.mouse.move(0, 0);
+  const { posts } = await p.log();
+  assert.deepEqual(posts.filter((m) => m.outline !== undefined), [{ outline: { ids: ['e2'] } }, { outline: null }, { outline: { fingerprint: `Row|${FP}` } }, { outline: null }]);
 });
 
 test('panel R1: Find components detects and caches the clusters for this document; a cluster row shows the fingerprint and Copy copies it', { skip }, async (t) => {

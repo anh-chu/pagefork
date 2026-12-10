@@ -227,13 +227,16 @@ function render() {
   $('emptyIcon').replaceChildren(icon('detected'));
   const group = (label, items) => el('div', { className: 'group' }, [el('div', { className: 'label' }, [el('span', { textContent: label }), el('span', { textContent: String(items.length) })]), el('div', { className: 'items' }, items)]);
   $('list').replaceChildren(
-    ...(mine.length ? [group('Components', mine.map((r) => item(r.name, [LEVEL[r.level], r.variant].filter(Boolean).join(' · '), r.count, () => select({ type: 'c', row: r }), r.enabled ? '' : ' off', GLYPH[r.level])))] : []),
-    ...(found.length ? [group('Found on this page', found.map((c) => item(c.name, 'Not in a set', c.count, () => select({ type: 'k', cluster: c }), '', 'detected')))] : []),
+    ...(mine.length ? [group('Components', mine.map((r) => item(r.name, [LEVEL[r.level], r.variant].filter(Boolean).join(' · '), r.count, { type: 'c', row: r }, r.enabled ? '' : ' off', GLYPH[r.level])))] : []),
+    ...(found.length ? [group('Found on this page', found.map((c) => item(c.name, 'Not in a set', c.count, { type: 'k', cluster: c }, '', 'detected')))] : []),
   );
 }
 
-function item(name, sub, count, onclick, cls = '', glyph = 'detected') {
-  const b = el('button', { className: `item${cls}`, onclick, title: name }, [
+// Pointing at a row (or focusing it) outlines its instances on the page; leaving puts the outline away.
+function item(name, sub, count, sel, cls = '', glyph = 'detected') {
+  const show = () => post({ outline: target(sel) });
+  const hide = () => state.sel || post({ outline: null });
+  const b = el('button', { className: `item${cls}`, onclick: () => select(sel), onmouseenter: show, onmouseleave: hide, onfocus: show, onblur: hide, title: name }, [
     el('span', { className: `tile${glyph === 'detected' ? ' detected' : ''}` }, [icon(glyph)]),
     el('span', { className: 'main' }, [el('span', { className: 'name', textContent: name, title: name }), el('span', { className: 'sub', textContent: sub })]),
     el('span', { className: 'count', textContent: String(count) }),
