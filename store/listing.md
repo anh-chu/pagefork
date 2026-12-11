@@ -13,10 +13,14 @@ Let your AI coding agent edit any website live in Chrome. Save edits as change s
 
 Pagefork lets the AI coding agent you already use (Claude Code, Cursor, Codex, or any MCP client) edit the website in front of you, live, in your own Chrome. Ask for a new layout, a restyled header, a hidden sidebar, or a small feature, and watch the page change.
 
-It is made for prototyping on real sites: try a design idea on the live page before writing a line of production code, show a teammate what you mean, or tidy up a site you use every day.
+It is made for prototyping on real sites: try a design idea or a new design system on the live page before writing a line of production code, show a teammate what you mean, or tidy up a site you use every day.
 
 What you can do
 • Edit HTML, CSS and JavaScript on any page, from your agent
+• Redesign by component: your agent finds the page's components (cards, buttons, badges) and restyles, reshapes or replaces every instance at once
+• Try variants of a component and switch between them live; set design tokens as CSS variables
+• Open the side panel to see each component, how much of the page is redesigned, and flip any component between before and after
+• Hand the result to a coding agent as files: tokens, a spec per component, HTML, CSS and before/after images
 • Keep the changes: saved edits come back every time the page loads, even when your agent isn't running
 • Group edits into change sets and switch each one on or off from the toolbar; several can be on at once
 • Read what each set does: your agent writes a short overview for every set
@@ -43,7 +47,7 @@ Pagefork is not affiliated with Anthropic, OpenAI, Anysphere or Google.
 
 **Images** (in `store/images/`):
 - Icon: `extension/icons/icon-128.png` (96 px artwork, 16 px transparent padding)
-- Screenshots 1280×800: `screenshot-1-hero.png`, `screenshot-2-before-after.png`, `screenshot-3-change-sets.png`, `screenshot-4-share.png`, `screenshot-5-local.png`
+- Screenshots 1280×800: `screenshot-1-hero.png`, `screenshot-2-components.png`, `screenshot-3-change-sets.png`, `screenshot-4-share.png`, `screenshot-5-local.png`
 - Small promo tile 440×280: `promo-small-440x280.png`
 - Marquee 1400×560: `promo-marquee-1400x560.png`
 - Directory logo 400×400: `logo-400.png`
@@ -61,6 +65,7 @@ Lets the user's own AI coding agent, connected through a bridge the user runs lo
 - `storage`: Keeps the user's saved edits, change sets and the bridge address and token on the device (`chrome.storage.local`), and the per-tab badge count (`chrome.storage.session`).
 - `tabs`: Lists open tabs so the agent can pick the one to edit, reloads a tab when the user switches html/js changes off, and updates the per-tab badge.
 - `webNavigation`: Reapplies saved edits at the right moments of each page load (commit, DOMContentLoaded, load).
+- `sidePanel`: Shows the components of the current page in Chrome's side panel, where the user can see how much of the page is redesigned and compare each component before and after.
 - `alarms`: Wakes the service worker every 30 seconds to keep the connection to the local bridge alive and reconnect after sleep.
 - Optional host permission `<all_urls>` (`optional_host_permissions`; nothing is granted at install): When the user first uses Pagefork on a page, the popup asks for access to all sites or to that one site. Saved edits only reapply on sites the user has allowed. The user can remove access in Settings.
 

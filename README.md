@@ -10,11 +10,14 @@ Let your AI coding agent edit any website live in your own Chrome. Save the chan
 
 - **Edit any page** — HTML, CSS and JavaScript, from Claude Code, Cursor, Codex or any MCP client.
 - **Changes stick** — saved edits come back on every reload, even when your agent isn't running.
+- **Redesign by component** — your agent finds the page's components; restyle, reshape or replace every instance at once, with variants and design tokens. The side panel shows what's covered and flips any component between before and after. Export the result as a handoff folder for a coding agent.
 - **Change sets** — group edits, switch each set on or off from the toolbar, several at once. Your agent writes an overview for each set.
 - **Edit by hand** — open any set in the built-in editor to change its code, notes and the pages it applies to (`https://*.example.com/*` covers every subdomain).
 - **Share** — export a set as a file; teammates preview the pages it touches before importing.
 - **Screenshots** — your agent can look at the page to check its work.
 - **Free and local** — no cloud, no account, no analytics. Open source (MIT).
+
+![Redesign by component: the side panel lists the page's components and how much of it is redesigned](https://raw.githubusercontent.com/anh-chu/pagefork/main/store/images/screenshot-2-components.png)
 
 ## Quick start
 
