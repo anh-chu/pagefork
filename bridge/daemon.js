@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { TOOLS } from './tools.js';
 import { resolveTab } from './targeting.js';
+import { pickFrame } from '../extension/lib/frames.js';
 import { defaultPattern } from '../extension/lib/match.js';
 import { buildDesignSystem } from './design.js';
 import { ensureToken, settings } from './config.js';
@@ -83,6 +84,20 @@ export function createDaemon({
   const target = async (arg) => resolveTab(arg, await call('list_tabs'));
   const persisted = (a, tab) =>
     a.persist ? { persist: true, pattern: a.pattern ?? defaultPattern(tab.url), url: tab.url, set: a.set, note: a.note } : { persist: false };
+  // The extra args of a call aimed at an iframe: the bridge picks the frame (webNavigation, via the extension) and sends its
+  // ids; with no `frame` argument nothing is added, so the call is the one an older extension already understands.
+  const frameArgs = async (a, tab) => {
+    if (!a.frame) return {};
+    let frames;
+    try {
+      frames = await call('frames', { tabId: tab.id });
+    } catch (e) {
+      if (/Unknown command frames/.test(e.message)) throw new Error('This Pagefork extension is too old for the frame argument; update it');
+      throw e;
+    }
+    const f = pickFrame(frames, a.frame);
+    return { frame: a.frame, frameId: f.frameId, documentId: f.documentId, frameUrl: f.url };
+  };
   const saved = (r) => `OK, persisted as ${r.editId} in set "${r.set}" (pattern ${r.pattern})`;
   const json = (v) => JSON.stringify(v, null, 2);
 
@@ -90,11 +105,11 @@ export function createDaemon({
     list_tabs: async () => json(await call('list_tabs')),
     get_html: async (a) => {
       const tab = await target(a.tab);
-      return truncateHtml(await call('get_html', { tabId: tab.id, selector: a.selector }), htmlLimit);
+      return truncateHtml(await call('get_html', { tabId: tab.id, selector: a.selector, ...(await frameArgs(a, tab)) }), htmlLimit);
     },
     set_html: async (a) => {
       const tab = await target(a.tab);
-      const r = await call('set_html', { tabId: tab.id, selector: a.selector, html: a.html, mode: a.mode, ...persisted(a, tab) });
+      const r = await call('set_html', { tabId: tab.id, selector: a.selector, html: a.html, mode: a.mode, ...(await frameArgs(a, tab)), ...persisted(a, tab) });
       return r.editId ? saved(r) : 'OK';
     },
     set_component: async (a) => {
@@ -122,12 +137,12 @@ export function createDaemon({
     },
     add_css: async (a) => {
       const tab = await target(a.tab);
-      const r = await call('add_css', { tabId: tab.id, css: a.css, ...persisted(a, tab) });
+      const r = await call('add_css', { tabId: tab.id, css: a.css, ...(await frameArgs(a, tab)), ...persisted(a, tab) });
       return r.editId ? saved(r) : 'OK';
     },
     run_js: async (a) => {
       const tab = await target(a.tab);
-      const r = await call('run_js', { tabId: tab.id, code: a.code, ...persisted(a, tab) });
+      const r = await call('run_js', { tabId: tab.id, code: a.code, ...(await frameArgs(a, tab)), ...persisted(a, tab) });
       const value = r.note === 'undefined' ? 'undefined' : r.note === 'unserializable' ? String(r.value) : JSON.stringify(r.value);
       return r.editId ? `${value}\n(${saved(r)})` : value;
     },

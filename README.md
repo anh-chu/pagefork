@@ -96,6 +96,7 @@ Sharing: sets export to a JSON file (`pagefork/sets`, version 1) from the popup,
 
 - `tab` is a tabId, a URL substring, or a glob with `*`. Zero or several matches return an error listing candidates.
 - `set_html`, `add_css` and `run_js` take `persist` (default false), an optional `pattern` (URL glob; default: the tab's origin + path), `set` and `note`. Saved edits replay in creation order: CSS saved before any HTML/JS edit goes in at commit, the rest at DOMContentLoaded, and HTML edits again after load (for pages that hydrate).
+- `get_html`, `run_js`, `set_html` and `add_css` take an optional `frame`: a URL glob of one iframe in the tab, cross-origin or not, nested or added after load. Zero or several matching iframes return an error that lists them. With `persist`, `pattern` stays the URL of the top page and `frame` is stored with the edit; it reapplies in every iframe matching `frame` each time one loads, and sets with such edits export as file version 2 (sets without them stay version 1). Without `frame` everything works on the top page exactly as before. Cross-origin iframes need Pagefork on all sites (allow it on the settings page; the popup grants only the tab's own site), and `run_js`, `get_html` and `set_html` in an iframe need Chrome 125 or later, which the extension now requires.
 - A pattern without `?` also matches URLs with a query string. The hash is ignored.
 - `*` matches anything. In the host of a pattern with a path (`https://*.example.com/*`) it stays inside the host, so it matches `docs.example.com` but not `example.com`.
 

@@ -50,6 +50,13 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     const dc = tools.find((x) => x.name === 'detect_components').inputSchema.properties;
     assert.deepEqual([dc.minCount.default, dc.limit.default], [1, 30]);
     assert.equal(dc.minCount.minimum, 1);
+    const withFrame = tools.filter((x) => 'frame' in x.inputSchema.properties).map((x) => x.name).sort();
+    assert.deepEqual(withFrame, ['add_css', 'get_html', 'run_js', 'set_html']);
+    for (const n of withFrame) {
+      const t = tools.find((x) => x.name === n);
+      assert.equal(t.inputSchema.properties.frame.type, 'string', n);
+      assert.equal((t.inputSchema.required ?? []).includes('frame'), false, `${n}: frame is optional`);
+    }
     for (const name of ['set_html', 'set_component', 'set_tokens', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab', 'use_variant']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);

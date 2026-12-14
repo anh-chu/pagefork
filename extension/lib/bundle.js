@@ -3,6 +3,7 @@ import { checkTokens } from './tokens.js';
 export const FORMAT = 'pagefork/sets';
 const OLD_FORMAT = 'live-edit-bridge/sets'; // files exported before the rename still import
 export const VERSION = 1;
+export const FRAME_VERSION = 2; // written only when an exported edit carries a frame pattern, so old extensions refuse it instead of misapplying it
 export const KINDS = ['css', 'html', 'js', 'component', 'tokens'];
 const MAX_EDITS = 500;
 export const LEVELS = ['restyle', 'reshape', 'replace'];
@@ -10,9 +11,10 @@ export const POSITIONS = ['before', 'after', 'prepend', 'append'];
 const NAME = /^[A-Za-z0-9_-]{1,40}$/;
 
 export function makeBundle(sets, edits, exportedAt = new Date().toISOString()) {
+  const hasFrame = edits.some((e) => e.frame && sets.some((s) => s.name === e.set));
   return {
     format: FORMAT,
-    version: VERSION,
+    version: hasFrame ? FRAME_VERSION : VERSION,
     exportedAt,
     sets: sets.map(({ name, overview }) => ({
       name,
@@ -20,7 +22,7 @@ export function makeBundle(sets, edits, exportedAt = new Date().toISOString()) {
       edits: edits
         .filter((e) => e.set === name)
         .sort((a, b) => a.seq - b.seq)
-        .map(({ pattern, kind, payload, note }) => ({ pattern, kind, payload, ...(note && { note }) })),
+        .map(({ pattern, kind, payload, note, frame }) => ({ pattern, ...(frame && { frame }), kind, payload, ...(note && { note }) })),
     })),
   };
 }
@@ -99,7 +101,7 @@ export function parseBundle(text) {
     throw new Error('Not a JSON file');
   }
   if (b?.format !== FORMAT && b?.format !== OLD_FORMAT) throw new Error('Not a Pagefork sets file');
-  if (b.version !== VERSION) throw new Error(`Unsupported file version ${b.version}`);
+  if (b.version !== VERSION && b.version !== FRAME_VERSION) throw new Error(`Unsupported file version ${b.version}`);
   if (!Array.isArray(b.sets) || !b.sets.length) throw new Error('The file has no sets');
   let count = 0;
   for (const s of b.sets) {
@@ -111,6 +113,7 @@ export function parseBundle(text) {
       if (!str(e.pattern, 2000)) throw new Error(`Set "${s.name}": an edit has no URL pattern`);
       const bad = checkPayload(e.kind, e.payload);
       if (bad) throw new Error(`Set "${s.name}": ${bad}`);
+      if (e.frame !== undefined && !str(e.frame, 2000)) throw new Error(`Set "${s.name}": an edit has an invalid frame pattern`);
       if (e.note !== undefined && !str(e.note, 200)) throw new Error(`Set "${s.name}": a note is too long`);
     }
     count += s.edits.length;

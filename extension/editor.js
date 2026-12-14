@@ -62,6 +62,7 @@ function editBox(row, index) {
   const parts = [
     el('div', { className: 'head' }, [el('span', { className: 'kind', textContent: `${index + 1} · ${row.kind}` }), remove]),
     ...field('Pages', f.pattern),
+    ...(row.kind === 'css' || row.kind === 'html' || row.kind === 'js' ? field('Frame', f.frame) : []),
     ...field('Note', f.note),
   ];
   if (row.kind === 'html') {
@@ -84,6 +85,7 @@ function makeRow(e) {
     fields: {
       pattern: el('input', { value: e.pattern ?? '', placeholder: 'https://*.example.com/*', spellcheck: false }),
       note: el('input', { value: e.note ?? '', maxLength: 200 }),
+      frame: el('input', { value: e.frame ?? '', placeholder: 'empty: the page itself; or an iframe URL, e.g. https://*.stripe.com/*', spellcheck: false }),
       selector: el('input', { value: p.selector ?? p.match?.selector ?? '', spellcheck: false }),
       ...(p.match?.fingerprint !== undefined && { fingerprint: el('input', { value: p.match.fingerprint, readOnly: true, spellcheck: false }) }),
       mode,
@@ -118,7 +120,7 @@ function collect() {
   return rows.map(({ id, kind, orig, fields: f }, i) => {
     const code = f.code.value;
     const payload = kind === 'tokens' ? { tokens: parseTokens(code, i) } : kind === 'component' ? componentPayload(orig, f, code) : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
-    return { ...(id && { id }), kind, pattern: f.pattern.value, note: f.note.value, payload };
+    return { ...(id && { id }), kind, pattern: f.pattern.value, ...(f.frame.value.trim() && { frame: f.frame.value.trim() }), note: f.note.value, payload };
   });
 }
 

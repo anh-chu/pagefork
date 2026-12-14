@@ -499,3 +499,78 @@ test('screenshot: the text names the method and the note; the file holds the ima
     assert.equal(fs.readFileSync(r.text.split('Saved ')[1].split('\n')[0]).toString('base64'), PNG);
   });
 });
+
+// ---- iframe targeting (frame argument)
+const FRAMES = [{ frameId: 0, url: 'https://a.com/p', documentId: 'D0' }, { frameId: 4, url: 'https://pay.test/card', documentId: 'D4' }, { frameId: 6, url: 'https://ads.test/1', documentId: 'D6' }, { frameId: 7, url: 'https://ads.test/2', documentId: 'D7' }];
+const frameExt = (d, seen, { old = false } = {}) =>
+  fakeExtension({
+    port: d.port,
+    handler: (cmd, args) => {
+      if (cmd === 'list_tabs') return [{ id: 5, url: 'https://a.com/p?x=1', title: 'A' }];
+      seen.push([cmd, args]);
+      if (cmd === 'frames') {
+        if (old) throw new Error('Unknown command frames');
+        return FRAMES;
+      }
+      if (cmd === 'get_html') return '<html></html>';
+      if (cmd === 'run_js') return { value: 1, editId: args.persist ? 'e1' : undefined, pattern: args.pattern, set: 'default' };
+      return { editId: args.persist ? 'e1' : undefined, pattern: args.pattern, set: 'default' };
+    },
+  });
+
+test('frame: the bridge picks the iframe and sends its ids; no frame argument sends args with no frame keys (R4)', async () => {
+  await withDaemon({}, async (d) => {
+    const seen = [];
+    await frameExt(d, seen).ready;
+    await d.rpc('run_js', { tab: 5, code: '1' });
+    await d.rpc('get_html', { tab: 5 });
+    await d.rpc('add_css', { tab: 5, css: 'a{}' });
+    await d.rpc('set_html', { tab: 5, selector: 'h1', html: '<h1></h1>' });
+    assert.ok(!seen.some(([cmd]) => cmd === 'frames'), 'no frames lookup without a frame argument');
+    for (const [, args] of seen) assert.ok(!['frame', 'frameId', 'documentId', 'frameUrl'].some((k) => k in args), JSON.stringify(args));
+    seen.length = 0;
+    const r = await d.rpc('run_js', { tab: 5, code: '1', frame: 'https://pay.test/*' });
+    assert.equal(r.isError, false);
+    assert.deepEqual(seen.map(([c]) => c), ['frames', 'run_js']);
+    const [, a] = seen[1];
+    assert.deepEqual([a.frame, a.frameId, a.documentId, a.frameUrl, a.tabId], ['https://pay.test/*', 4, 'D4', 'https://pay.test/card', 5]);
+    for (const tool of ['get_html', 'add_css', 'set_html']) {
+      seen.length = 0;
+      const x = await d.rpc(tool, { tab: 5, css: 'a{}', selector: 'p', html: '<p></p>', frame: 'https://pay.test/*' });
+      assert.equal(x.isError, false, tool);
+      assert.equal(seen[1][1].frameId, 4, tool);
+    }
+  });
+});
+
+test('frame: persisting stores the top page url as pattern and the glob as frame', async () => {
+  await withDaemon({}, async (d) => {
+    const seen = [];
+    await frameExt(d, seen).ready;
+    await d.rpc('add_css', { tab: 5, css: 'a{}', frame: 'https://pay.test/*', persist: true });
+    const [, a] = seen.find(([c]) => c === 'add_css');
+    assert.deepEqual([a.pattern, a.frame, a.persist, a.url], ['https://a.com/p', 'https://pay.test/*', true, 'https://a.com/p?x=1']);
+  });
+});
+
+test('frame: zero and several matches are errors that say so; an old extension is told to update', async () => {
+  await withDaemon({}, async (d) => {
+    const seen = [];
+    await frameExt(d, seen).ready;
+    const none = await d.rpc('run_js', { tab: 5, code: '1', frame: 'https://nope.test/*' });
+    assert.equal(none.isError, true);
+    assert.match(none.text, /No frame in this tab matches "https:\/\/nope\.test\/\*"/);
+    const many = await d.rpc('get_html', { tab: 5, frame: 'https://ads.test/*' });
+    assert.equal(many.isError, true);
+    assert.match(many.text, /^2 frames match/);
+    assert.ok(!seen.some(([c]) => c === 'run_js' || c === 'get_html'), 'nothing was sent to the page');
+  });
+  await withDaemon({}, async (d) => {
+    const seen = [];
+    await frameExt(d, seen, { old: true }).ready;
+    const r = await d.rpc('run_js', { tab: 5, code: '1', frame: 'https://pay.test/*' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /extension is too old for the frame argument/);
+    assert.equal((await d.rpc('run_js', { tab: 5, code: '1' })).isError, false, 'the old extension still serves calls without frame');
+  });
+});

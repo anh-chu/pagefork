@@ -15,6 +15,9 @@ export function mapEvaluateResult(res) {
   return { value: r.value ?? null };
 }
 
+// Evaluate params that pick a frame's context; nothing at all without one, so the main-frame calls are unchanged.
+const ctx = (contextId) => (contextId === undefined ? {} : { contextId });
+
 async function evaluate(send, expression, extra = {}) {
   const params = { expression, returnByValue: true, awaitPromise: true, userGesture: true, ...extra };
   try {
@@ -28,8 +31,8 @@ async function evaluate(send, expression, extra = {}) {
 
 // replMode awaits top-level `await` but not a promise the code returns, and returnByValue would
 // serialise that promise as {}. So take a handle, then await and serialise it in a second call.
-async function evaluateValue(send, code) {
-  const res = await evaluate(send, code, { returnByValue: false });
+async function evaluateValue(send, code, extra = {}) {
+  const res = await evaluate(send, code, { ...extra, returnByValue: false });
   const objectId = res.result?.objectId;
   if (res.exceptionDetails || !objectId) return res; // primitives carry their value already
   try {
@@ -39,7 +42,8 @@ async function evaluateValue(send, code) {
   }
 }
 
-export async function runJs(send, code, { timeoutMs = RUN_JS_TIMEOUT_MS } = {}) {
+// `contextId` runs the code in one frame's execution context instead of the session's main frame.
+export async function runJs(send, code, { timeoutMs = RUN_JS_TIMEOUT_MS, contextId } = {}) {
   let timer;
   let timedOut = false;
   const guard = new Promise((_, reject) => {
@@ -50,7 +54,7 @@ export async function runJs(send, code, { timeoutMs = RUN_JS_TIMEOUT_MS } = {}) 
     }, timeoutMs);
   });
   try {
-    const res = await Promise.race([evaluateValue(send, code), guard]);
+    const res = await Promise.race([evaluateValue(send, code, ctx(contextId)), guard]);
     return mapEvaluateResult(res);
   } catch (e) {
     throw timedOut ? new Error(`Script still running after ${timeoutMs}ms; execution terminated`) : e;
@@ -69,11 +73,27 @@ export function getHtmlExpression(selector) {
 })()`;
 }
 
-export async function getHtml(send, selector) {
-  return mapEvaluateResult(await evaluate(send, getHtmlExpression(selector))).value;
+export async function getHtml(send, selector, { contextId } = {}) {
+  return mapEvaluateResult(await evaluate(send, getHtmlExpression(selector), ctx(contextId))).value;
 }
 
-async function single(send, selector) {
+// The one element a selector matches, as a DOM nodeId. Inside a frame's context the match is counted and fetched there
+// (DOM.querySelectorAll only sees the session's main document), then turned into a node.
+async function single(send, selector, contextId) {
+  if (contextId !== undefined) {
+    const sel = JSON.stringify(selector);
+    const n = mapEvaluateResult(await evaluate(send, `document.querySelectorAll(${sel}).length`, ctx(contextId))).value;
+    if (n !== 1) throw new Error(`Selector ${selector} matched ${n} elements (need exactly 1)`);
+    const res = await evaluate(send, `document.querySelector(${sel})`, { ...ctx(contextId), returnByValue: false });
+    mapEvaluateResult(res);
+    const objectId = res.result?.objectId;
+    await send('DOM.getDocument', { depth: 0 }); // DOM.requestNode needs the document known to the DOM agent
+    try {
+      return (await send('DOM.requestNode', { objectId })).nodeId;
+    } finally {
+      send('Runtime.releaseObject', { objectId }).catch(() => {});
+    }
+  }
   const { root } = await send('DOM.getDocument', { depth: 0 });
   const { nodeIds } = await send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
   if (nodeIds.length !== 1) throw new Error(`Selector ${selector} matched ${nodeIds.length} elements (need exactly 1)`);
@@ -82,8 +102,8 @@ async function single(send, selector) {
 
 // Trusted-Types safe: DOM.setOuterHTML is not a page sink. Inner mode swaps the children for a
 // placeholder element (createElement is not a TT sink) and replaces that placeholder.
-export async function setHtml(send, selector, html, mode = 'outer') {
-  const nodeId = await single(send, selector);
+export async function setHtml(send, selector, html, mode = 'outer', { contextId } = {}) {
+  const nodeId = await single(send, selector, contextId);
   if (mode === 'outer') {
     await send('DOM.setOuterHTML', { nodeId, outerHTML: html });
     return;
@@ -93,11 +113,15 @@ export async function setHtml(send, selector, html, mode = 'outer') {
     await evaluate(
       send,
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); const ph = document.createElement('pagefork-ph'); ph.setAttribute('data-pagefork', ${JSON.stringify(mark)}); el.replaceChildren(ph); })()`,
+      ctx(contextId),
     ),
   );
-  const phId = await single(send, `pagefork-ph[data-pagefork="${mark}"]`);
+  const phId = await single(send, `pagefork-ph[data-pagefork="${mark}"]`, contextId);
   await send('DOM.setOuterHTML', { nodeId: phId, outerHTML: html });
 }
+
+export const FRAME_GONE_MSG = 'frame context not found';
+export const FRAME_MARK = "globalThis[Symbol.for('pagefork.frame')] ?? null";
 
 export const DEBUGGER_BUSY_MSG = 'another extension or DevTools is using the debugger on this tab';
 
@@ -121,12 +145,64 @@ export function createSessions(dbg) {
     }
     attached.add(tabId);
   }
+  const watchers = new Set();
+  const sendTo = (tabId, sessionId) => (method, params) => dbg.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
+  // Every session reachable from `sessionId` (undefined = the tab's own): Chrome attaches an out-of-process iframe as a
+  // child session, and a nested one only shows up after auto-attach is asked of its parent's session. Switching
+  // auto-attach off and on again makes Chrome announce the existing targets again, so nothing is cached.
+  async function discover(tabId, sessionId, out) {
+    const send = sendTo(tabId, sessionId);
+    const kids = [];
+    const watch = (src, method, params) => src.tabId === tabId && src.sessionId === sessionId && method === 'Target.attachedToTarget' && kids.push(params.sessionId);
+    watchers.add(watch);
+    try {
+      await send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
+      await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe', exclude: false }] });
+      await send('Runtime.evaluate', { expression: '0' }); // a round trip, so the attach events have arrived
+    } finally {
+      watchers.delete(watch);
+    }
+    out.push(sessionId);
+    for (const k of kids) await discover(tabId, k, out);
+  }
+  // The default (main world) execution contexts of one session, from the events Runtime.enable replays.
+  async function contexts(tabId, sessionId) {
+    const send = sendTo(tabId, sessionId);
+    const ids = [];
+    const watch = (src, method, params) => src.tabId === tabId && src.sessionId === sessionId && method === 'Runtime.executionContextCreated' && params.context?.auxData?.isDefault && ids.push(params.context.id);
+    watchers.add(watch);
+    try {
+      await send('Runtime.enable', {});
+      await send('Runtime.disable', {});
+    } finally {
+      watchers.delete(watch);
+    }
+    return ids;
+  }
   return {
     async send(tabId) {
       await ensure(tabId);
       return (method, params) => dbg.sendCommand({ tabId }, method, params);
     },
     forget: (tabId) => attached.delete(tabId),
+    // chrome.debugger.onEvent feeds this.
+    onEvent: (src, method, params) => watchers.forEach((w) => w(src, method, params)),
+    // The CDP session and execution context of the frame whose main world holds `mark` under Symbol.for('pagefork.frame')
+    // (the caller set it with chrome.scripting in exactly that document). No API maps a webNavigation frame to a CDP one.
+    async frame(tabId, mark) {
+      await ensure(tabId);
+      const found = [];
+      await discover(tabId, undefined, found);
+      for (const sessionId of found) {
+        const send = sendTo(tabId, sessionId);
+        for (const contextId of await contexts(tabId, sessionId)) {
+          // bare Runtime.evaluate: evaluate() would grant user activation to every frame probed
+          const seen = await send('Runtime.evaluate', { expression: FRAME_MARK, contextId, returnByValue: true }).then((r) => r.result?.value, () => null); // a context that went away is not it
+          if (seen === mark) return { send, contextId, done: () => sendTo(tabId, undefined)('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}) };
+        }
+      }
+      throw new Error(FRAME_GONE_MSG);
+    },
   };
 }
 

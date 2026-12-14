@@ -27,14 +27,16 @@ export function createEditStore(storage) {
   const enabled = (sets, name) => sets[name]?.enabled !== false;
   const forUrl = (edits, url, kinds = KINDS) =>
     edits.filter((e) => kinds.includes(e.kind) && urlMatches(e.pattern, url)).sort((a, b) => a.seq - b.seq);
+  // Frame edits (with a `frame` iframe pattern) never apply to the top document, so every top-frame consumer skips them.
+  const topOnly = (list) => list.filter((e) => !e.frame);
 
   return {
     list: () => load().then((s) => s.edits),
     sets: () => load().then((s) => s.sets),
-    add: ({ pattern, kind, payload, set = DEFAULT_SET, note }) =>
+    add: ({ pattern, kind, payload, set = DEFAULT_SET, note, frame }) =>
       serial(async () => {
         const { edits, seq } = await load();
-        const edit = { id: `e${seq + 1}`, seq: seq + 1, pattern, kind, payload, set, ...(note && { note }), createdAt: new Date().toISOString() };
+        const edit = { id: `e${seq + 1}`, seq: seq + 1, pattern, ...(frame && { frame }), kind, payload, set, ...(note && { note }), createdAt: new Date().toISOString() };
         await storage.set({ edits: [...edits, edit], seq: edit.seq });
         return edit;
       }),
@@ -52,10 +54,22 @@ export function createEditStore(storage) {
         if (gone.length) await storage.set({ edits: edits.filter((e) => !gone.includes(e)) });
         return gone;
       }),
-    // Edits that apply to a page: matching URL, kind, and an enabled set.
-    matching: async (url, kinds) => {
+    // Edits that apply to a page: matching URL, kind, and an enabled set. Frame edits are left out unless
+    // `frames` is set (badge counts, reload on grant): they apply to iframes, see matchingFrame.
+    matching: async (url, kinds, { frames = false } = {}) => {
       const { edits, sets } = await load();
-      return forUrl(edits, url, kinds).filter((e) => enabled(sets, e.set));
+      const hits = forUrl(edits, url, kinds).filter((e) => enabled(sets, e.set));
+      return frames ? hits : topOnly(hits);
+    },
+    // Enabled frame edits for one iframe: the top page matches `pattern`, the iframe's URL matches `frame`.
+    matchingFrame: async (url, frameUrl, kinds) => {
+      const { edits, sets } = await load();
+      return forUrl(edits, url, kinds).filter((e) => e.frame && urlMatches(e.frame, frameUrl) && enabled(sets, e.set));
+    },
+    // Enabled frame edits of a top page, whatever the iframe: what a set switch moves in and out.
+    frameEdits: async (url) => {
+      const { edits, sets } = await load();
+      return forUrl(edits, url).filter((e) => e.frame && enabled(sets, e.set));
     },
     // Every set with edits for this URL, enabled or not, in order of first edit.
     page: async (url) => {
@@ -93,7 +107,7 @@ export function createEditStore(storage) {
           nextSets[name] = { enabled: true, ...(s.overview && { overview: s.overview }) };
           for (const e of s.edits) {
             n += 1;
-            added.push({ id: `e${n}`, seq: n, pattern: e.pattern, kind: e.kind, payload: e.payload, set: name, ...(e.note && { note: e.note }), createdAt: new Date().toISOString() });
+            added.push({ id: `e${n}`, seq: n, pattern: e.pattern, ...(e.frame && { frame: e.frame }), kind: e.kind, payload: e.payload, set: name, ...(e.note && { note: e.note }), createdAt: new Date().toISOString() });
           }
         });
         await storage.set({ edits: [...edits, ...added], seq: n, sets: nextSets });
@@ -126,10 +140,10 @@ export function createEditStore(storage) {
         const { edits, seq, sets } = await load();
         const before = edits.filter((e) => e.set === name && seen.includes(e.id));
         let n = seq;
-        const after = input.map(({ id, pattern, kind, payload, note }) => {
+        const after = input.map(({ id, pattern, kind, payload, note, frame }) => {
           const old = before.find((e) => e.id === id && e.kind === kind);
           const base = old ? { id: old.id, seq: old.seq, createdAt: old.createdAt } : { id: `e${++n}`, seq: n, createdAt: new Date().toISOString() };
-          return { ...base, pattern: pattern.trim(), kind, payload, set: name, ...(note?.trim() && { note: note.trim().slice(0, 200) }) };
+          return { ...base, pattern: pattern.trim(), ...(frame?.trim() && { frame: frame.trim() }), kind, payload, set: name, ...(note?.trim() && { note: note.trim().slice(0, 200) }) };
         });
         const { overview: _, ...info } = sets[name] ?? {};
         const nextInfo = { ...info, ...(overview?.trim() && { overview: overview.trim().slice(0, 1000) }) };

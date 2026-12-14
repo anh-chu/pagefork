@@ -5,6 +5,7 @@ const persist = z.boolean().default(false).describe('also store the edit and rea
 const persistNoop = z.boolean().default(false).describe('accepted for uniformity; has no effect on this tool');
 const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit (* wildcard, e.g. https://*.example.com/* for every subdomain); default is the tab origin + path');
 const set = z.string().min(1).max(40).optional().describe('named set for a persisted edit (default "default"); saving into a set switches it on');
+const frame = z.string().min(1).optional().describe('URL glob (* wildcard) of one iframe in the tab, cross-origin or not; default is the page itself. Needs exactly one matching iframe. A persisted edit with frame applies to every iframe matching it on pages matching pattern; cross-origin iframes need Pagefork on all sites');
 const componentFields = z.strictObject({
   css: z.string().min(1).max(200000).optional(),
   template: z.string().min(1).max(200000).optional(),
@@ -27,12 +28,12 @@ export const TOOLS = [
   {
     name: 'get_html',
     description: 'Get outerHTML of the document, or of every element matching a CSS selector. Long output is truncated with a marker.',
-    shape: { tab, selector: z.string().min(1).optional().describe('CSS selector; default whole document') },
+    shape: { tab, selector: z.string().min(1).optional().describe('CSS selector; default whole document'), frame },
   },
   {
     name: 'set_html',
     description: 'Replace an element (outer) or its children (inner). The selector must match exactly one element.',
-    shape: { tab, selector: z.string().min(1), html: z.string(), mode: z.enum(['outer', 'inner']).default('outer'), persist, pattern, set, note },
+    shape: { tab, selector: z.string().min(1), html: z.string(), mode: z.enum(['outer', 'inner']).default('outer'), persist, pattern, set, note, frame },
   },
   {
     name: 'set_component',
@@ -107,11 +108,11 @@ export const TOOLS = [
       persist: persistNoop,
     },
   },
-  { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), persist, pattern, set, note } },
+  { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), persist, pattern, set, note, frame } },
   {
     name: 'run_js',
     description: 'Evaluate JavaScript in the page main world via the debugger. Returns the JSON result, or the page error message.',
-    shape: { tab, code: z.string().min(1), persist, pattern, set, note },
+    shape: { tab, code: z.string().min(1), persist, pattern, set, note, frame },
   },
   { name: 'list_edits', description: 'List persisted edits and the sets they belong to (with overviews and on/off state).', shape: {} },
   {

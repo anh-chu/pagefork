@@ -39,9 +39,34 @@ const tabs = {
   active: async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0],
   matching: async (pattern) => (await chrome.tabs.query({})).filter((t) => urlMatches(pattern, t.url ?? '')),
 };
+// `target` adds {documentIds} or {frameIds} to aim at an iframe; without it the call is exactly the top-frame one.
 const css = {
-  insert: (tabId, text) => chrome.scripting.insertCSS({ target: { tabId }, css: text }),
-  remove: (tabId, text) => chrome.scripting.removeCSS({ target: { tabId }, css: text }),
+  insert: (tabId, text, target) => chrome.scripting.insertCSS({ target: { tabId, ...target }, css: text }),
+  remove: (tabId, text, target) => chrome.scripting.removeCSS({ target: { tabId, ...target }, css: text }),
+};
+// iframes: webNavigation lists them; a marker in one document's main world lets CDP find the same frame (cdp.js).
+const frames = {
+  all: async (tabId) => (await chrome.webNavigation.getAllFrames({ tabId })) ?? [],
+  get: (tabId, frameId) => chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null),
+  mark: (tabId, documentId, token) =>
+    chrome.scripting.executeScript({
+      target: { tabId, documentIds: [documentId] },
+      world: 'MAIN',
+      injectImmediately: true,
+      args: [token],
+      func: (t) => {
+        Object.defineProperty(globalThis, Symbol.for('pagefork.frame'), { value: t, configurable: true });
+      },
+    }),
+  unmark: (tabId, documentId, token) =>
+    chrome.scripting.executeScript({
+      target: { tabId, documentIds: [documentId] },
+      world: 'MAIN',
+      args: [token],
+      func: (t) => {
+        if (globalThis[Symbol.for('pagefork.frame')] === t) delete globalThis[Symbol.for('pagefork.frame')];
+      },
+    }),
 };
 const marks = createMarks({
   session: chrome.storage.session,
@@ -89,24 +114,28 @@ const visible = {
     crop: cropPng,
   }),
 };
-const { commands, panel, onCommitted, onDomReady, onLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access });
+const { commands, panel, onCommitted, onDomReady, onLoaded, onFrameCommitted, onFrameReady, onFrameLoaded, pageState } = createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access, frames });
 const quiet = (p) => p.catch((err) => console.warn('badge', err.message));
 
 // Listeners are registered at top level so a navigation wakes a suspended service worker.
 chrome.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId !== 0) return;
+  if (d.frameId !== 0) return void onFrameCommitted(d.tabId, d.frameId, d.url, d.documentId);
   onCommitted(d.tabId, d.url, d.documentId);
   quiet(marks.reset(d.tabId, d.url));
   for (const p of panels) if (p.tabId === d.tabId) Object.assign(p, { held: null, outline: null, url: d.url }); // the old document took its outline and hold with it
   persistPanels();
 });
-chrome.webNavigation.onDOMContentLoaded.addListener((d) => d.frameId === 0 && onDomReady(d.tabId, d.url, d.documentId));
+chrome.webNavigation.onDOMContentLoaded.addListener((d) => (d.frameId === 0 ? onDomReady(d.tabId, d.url, d.documentId) : onFrameReady(d.tabId, d.frameId, d.url, d.documentId)));
 chrome.webNavigation.onCompleted.addListener((d) => {
-  if (d.frameId !== 0) return;
+  if (d.frameId !== 0) {
+    onFrameLoaded(d.tabId, d.frameId, d.url, d.documentId);
+    return void setTimeout(() => onFrameLoaded(d.tabId, d.frameId, d.url, d.documentId), SETTLE_MS);
+  }
   onLoaded(d.tabId, d.url, d.documentId);
   setTimeout(() => onLoaded(d.tabId, d.url, d.documentId), SETTLE_MS);
 });
-chrome.debugger.onDetach.addListener((src) => sessions.forget(src.tabId));
+chrome.debugger.onEvent.addListener((src, method, params) => sessions.onEvent(src, method, params));
+chrome.debugger.onDetach.addListener((src) => src.sessionId === undefined && sessions.forget(src.tabId)); // a child (iframe) session detaching is not the tab
 chrome.tabs.onRemoved.addListener((tabId) => {
   sessions.forget(tabId);
   quiet(marks.forget(tabId));
@@ -219,7 +248,7 @@ chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {
   if (!origins.length) return;
   for (const t of await chrome.tabs.query({})) {
     if (!(await access.has(t.url ?? ''))) continue;
-    if ((await store.matching(t.url, KINDS)).length) chrome.tabs.reload(t.id);
+    if ((await store.matching(t.url, KINDS, { frames: true })).length) chrome.tabs.reload(t.id);
   }
 });
 // First install: open settings, where the bridge address, token and site access are set up.

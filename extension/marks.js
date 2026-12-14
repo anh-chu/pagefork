@@ -29,7 +29,7 @@ export function createMarks({ session, store, action, tabUrl }) {
 
   async function refresh(tabId, url) {
     url ??= await tabUrl(tabId);
-    const b = badgeFor((await store.matching(url, KINDS)).length + (await live(tabId)));
+    const b = badgeFor((await store.matching(url, KINDS, { frames: true })).length + (await live(tabId)));
     await action.setBadgeText({ tabId, text: b.text });
     await action.setBadgeBackgroundColor({ tabId, color: b.color });
   }

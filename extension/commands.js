@@ -1,12 +1,14 @@
-import { clipShot, getHtml, runJs, screenshot, setHtml } from './cdp.js';
+import { clipShot, getHtml, runJs, screenshot, setHtml, FRAME_GONE_MSG } from './cdp.js';
+import { framesFor } from './lib/frames.js';
 
 import { DEFAULT_SET, KINDS } from './edits.js';
 import { urlMatches } from './lib/match.js';
 import { checkPayload, componentConfig } from './lib/bundle.js';
-import { noAccessMessage } from './lib/access.js';
+import { noAccessMessage, originPattern } from './lib/access.js';
 import { tokensCss } from './lib/tokens.js';
 
-// deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}, sessions {send(tabId)},
+// deps: store (edits.js), tabs {list, reload, wake(tabId), matching(pattern)}, css {insert, remove}(tabId, text, target?) with target {documentIds}|{frameIds} for iframes, sessions {send(tabId), frame(tabId, mark)},
+// frames {all(tabId), get(tabId, frameId), mark(tabId, documentId, token), unmark(tabId, documentId)} (webNavigation + a main-world marker),
 // visible {shot(tabId, {format, quality, clip})} (lib/shot.js: a screenshot without the debugger), marks (marks.js) {touch, refresh, live}, page {stamp(tabId, names)}, access {has(url)}, runtime {run(tabId, msg)} (components.js), warn
 const needsDebugger = (e) => e.kind === 'html' || e.kind === 'js'; // css and component edits apply without one
 const hasCss = (e) => e.kind === 'css' || e.kind === 'component' || e.kind === 'tokens';
@@ -19,7 +21,7 @@ const liveOf = (c) => Object.fromEntries(['name', 'selector', 'fingerprint', 'le
 const ruleOf = (e) => ({ id: e.id, ...liveOf(componentConfig(e.payload)) });
 const configs = (p) => [componentConfig(p), ...Object.keys(p.variants ?? {}).map((v) => componentConfig(p, v))];
 
-export function createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access, warn = console.warn }) {
+export function createCommands({ store, tabs, css, runtime, sessions, visible, marks, page, access, frames, warn = console.warn }) {
   // Site access is optional: a command on a page Pagefork may not touch fails with what to tell the user.
   const needAccess = async (tabId) => {
     const url = await tabs.url(tabId);
@@ -27,7 +29,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   };
   // Set awareness: the page always knows which sets are on, as <html data-pagefork-sets="a b"> plus a `pagefork:sets`
   // event on window whenever that changes, so one set's css or js can adapt to another's.
-  const setsOn = async (url) => [...new Set((await store.matching(url, KINDS)).map((e) => e.set))];
+  const setsOn = async (url) => [...new Set((await store.matching(url, KINDS, { frames: true })).map((e) => e.set))];
   const stampPage = async (tabId, url) => page.stamp(tabId, await setsOn(url)).catch((err) => warn('stamp', err.message));
 
   // One variant switch at a time end to end: two overlapping switches must not interleave their css swaps (the store
@@ -66,6 +68,63 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     await tabs.wake(tabId);
     return fn(await sessions.send(tabId));
   };
+  // ---- iframes. A frame call names {frameId, documentId, url} (the bridge picked it from webNavigation). Chrome gives no
+  // way to ask "is this document still the one I started on" from inside CDP: an evaluate in a frame that navigated
+  // away can resolve undefined, so the document id is compared again after the call.
+  const GONE = /No document with id|No frame with id|Execution context was destroyed|Cannot find context with specified id|No session with given id|Frame with ID \d+ was removed|Inspected target navigated or closed/i;
+  const navigatedErr = (f) => new Error(`Frame ${f.url} navigated during the call; the result was discarded`);
+  // One frame call at a time per worker: the auto-attach switch-off/on that finds child sessions must not detach
+  // sessions another call is still using.
+  let frameTurn = Promise.resolve();
+  const inFrame = (tabId, f, fn) => {
+    const run = frameTurn.then(async () => {
+      const token = `pf${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+      let ctx;
+      let marked = false;
+      try {
+        await frames.mark(tabId, f.documentId, token);
+        marked = true;
+        ctx = await sessions.frame(tabId, token);
+        const result = await fn(ctx.send, ctx.contextId);
+        const now = await frames.get(tabId, f.frameId);
+        if (!now || now.documentId !== f.documentId) throw navigatedErr(f);
+        return result;
+      } catch (e) {
+        throw GONE.test(e.message) || e.message === FRAME_GONE_MSG ? navigatedErr(f) : e;
+      } finally {
+        if (marked) await frames.unmark(tabId, f.documentId, token).catch(() => {});
+        await ctx?.done?.();
+      }
+    });
+    frameTurn = run.catch(() => {});
+    return run;
+  };
+  const noFrameAccess = (url) => {
+    const o = originPattern(url);
+    return o
+      ? `Pagefork doesn't have access to the iframe's site (${new URL(url).hostname}). Ask the user to allow all sites in the Pagefork settings page (the popup only grants the tab's own site), then try again.`
+      : `Pagefork can't edit this kind of iframe (${url.slice(0, 80)}). Chrome doesn't let extensions change it.`;
+  };
+  const frameOf = (a) => ({ frameId: a.frameId, documentId: a.documentId, url: a.frameUrl });
+  const withFrame = async (a, fn) => {
+    await needAccess(a.tabId);
+    if (!(await access.has(a.frameUrl))) throw new Error(noFrameAccess(a.frameUrl));
+    await tabs.wake(a.tabId);
+    return inFrame(a.tabId, frameOf(a), fn);
+  };
+  // css of frame edits into (insert) or out of (remove) every iframe of the tab they cover.
+  const frameCss = async (tabId, edits, op) => {
+    const list = edits.filter((e) => e.kind === 'css');
+    if (!list.length) return;
+    const all = await frames.all(tabId).catch(() => []);
+    for (const e of list) {
+      for (const f of framesFor(all, e.frame)) {
+        if (!(await access.has(f.url))) continue;
+        await css[op](tabId, e.payload.css, { frameIds: [f.frameId] }).catch((err) => warn(`${op}CSS`, err.message));
+      }
+    }
+  };
+
   // Saving into a set switches that set on (no reload: the edit is already live). Unsaved css/html edits only mark the tab.
   const remember = async (a, kind, payload) => {
     if (!a.persist) {
@@ -73,9 +132,12 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
       return {};
     }
     const othersBefore = await openTabsEdits(a.tabId); // before the save, so the other tabs see the new edit as added
-    const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note });
+    const e = await store.add({ pattern: a.pattern, kind, payload, set: a.set, note: a.note, frame: a.frame });
     // The caller already applied it to this document: replay must not insert it again, and a restore must treat it as on the page.
-    if (a.url && urlMatches(e.pattern, a.url)) navs.get(a.tabId)?.done.add(e.id);
+    if (a.url && !e.frame && urlMatches(e.pattern, a.url)) navs.get(a.tabId)?.done.add(e.id);
+    // A frame edit just applied in that iframe's document must not be replayed into it again by a replay still under way.
+    const rec = e.frame && frameNavs.get(frameKey(a.tabId, a.frameId));
+    if (rec && rec.documentId === a.documentId) rec.done.add(e.id);
     // Saving switches the set on, as before. A pattern that does not cover this tab is saved for later; only when
     // the set has no edits for this tab at all is there nothing to switch here (store.toggle would throw).
     const forTab = a.url && (urlMatches(e.pattern, a.url) || (await store.page(a.url)).some((s) => s.name === e.set));
@@ -88,13 +150,18 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   // `except` is an edit the caller just applied itself, so its css is not inserted again.
   async function switchSets(tabId, url, name, on, { reload, except, othersBefore: seen }) {
     const before = await store.matching(url, KINDS);
+    const frameBefore = await store.frameEdits(url);
     const othersBefore = seen ?? (await openTabsEdits(tabId));
     await store.toggle(url, name, on);
     const after = await store.matching(url, KINDS);
+    const frameAfter = await store.frameEdits(url);
     const gone = before.filter((e) => !after.some((x) => x.id === e.id));
     const added = after.filter((e) => !before.some((x) => x.id === e.id));
+    const frameGone = frameBefore.filter((e) => !frameAfter.some((x) => x.id === e.id));
+    const frameAdded = frameAfter.filter((e) => !frameBefore.some((x) => x.id === e.id));
     const changed = [...gone, ...added];
     for (const e of gone.filter(hasCss)) await css.remove(tabId, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+    await frameCss(tabId, frameGone, 'remove');
     await componentsElsewhere(tabId, othersBefore);
     if (!reload) {
       // Saving a component into a switched-off set brings the set's older component css back too; the sheets go in
@@ -108,11 +175,12 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
       if (after.some(isComponent) || changed.some(isComponent)) await syncComponents(tabId, url);
       return { reloaded: false };
     }
-    if (changed.some(needsDebugger) || (await marks.live(tabId))) {
+    if (changed.some(needsDebugger) || [...frameGone, ...frameAdded].some(needsDebugger) || (await marks.live(tabId))) {
       await tabs.reload(tabId);
       return { reloaded: true };
     }
     for (const e of added.filter(hasCss)) await put(tabId, e).catch((err) => warn('insertCSS', err.message));
+    await frameCss(tabId, frameAdded, 'insert');
     if (added.some(isTokens)) await retoken(tabId, url);
     await stampPage(tabId, url);
     if (changed.some(isComponent)) await syncComponents(tabId, url);
@@ -173,7 +241,8 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
       for (const t of await tabs.matching(e.pattern)) {
         touched.set(t.id, t.url);
         if (isComponent(e)) withComponents.add(t.id);
-        if (hasCss(e)) await css.remove(t.id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
+        if (e.frame) await frameCss(t.id, [e], 'remove');
+        else if (hasCss(e)) await css.remove(t.id, cssOf(e)).catch((err) => warn('removeCSS', err.message));
       }
     }
     for (const [id, url] of touched) {
@@ -186,7 +255,10 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   const commands = {
     list_tabs: () => tabs.list(),
     reload_tab: async ({ tabId }) => void (await tabs.reload(tabId)),
-    get_html: ({ tabId, selector }) => withSend(tabId, (send) => getHtml(send, selector)),
+    // The iframes of a tab, for the bridge to pick one by URL.
+    frames: ({ tabId }) => frames.all(tabId),
+    get_html: ({ tabId, selector, ...f }) =>
+      f.frameId === undefined ? withSend(tabId, (send) => getHtml(send, selector)) : withFrame({ tabId, ...f }, (send, contextId) => getHtml(send, selector, { contextId })),
     screenshot: async ({ tabId, fullPage }) => {
       await needAccess(tabId);
       await tabs.wake(tabId);
@@ -204,11 +276,12 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
       return { data: await screenshot(send, { fullPage }), method: 'debugger' };
     },
     run_js: async (a) => {
-      const r = await withSend(a.tabId, (send) => runJs(send, a.code));
+      const r = a.frameId === undefined ? await withSend(a.tabId, (send) => runJs(send, a.code)) : await withFrame(a, (send, contextId) => runJs(send, a.code, { contextId }));
       return { ...r, ...(await remember(a, 'js', { code: a.code })) };
     },
     set_html: async (a) => {
-      await withSend(a.tabId, (send) => setHtml(send, a.selector, a.html, a.mode));
+      if (a.frameId === undefined) await withSend(a.tabId, (send) => setHtml(send, a.selector, a.html, a.mode));
+      else await withFrame(a, (send, contextId) => setHtml(send, a.selector, a.html, a.mode, { contextId }));
       return remember(a, 'html', { selector: a.selector, html: a.html, mode: a.mode });
     },
     // Marks every element the selector (or fingerprint) matches (and keeps marking re-rendered ones) so css can style them as a component.
@@ -280,8 +353,10 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     },
     add_css: async (a) => {
       await needAccess(a.tabId);
+      if (a.frameId !== undefined && !(await access.has(a.frameUrl))) throw new Error(noFrameAccess(a.frameUrl));
       await tabs.wake(a.tabId);
-      await css.insert(a.tabId, a.css);
+      if (a.frameId === undefined) await css.insert(a.tabId, a.css);
+      else await css.insert(a.tabId, a.css, { documentIds: [a.documentId] });
       return remember(a, 'css', { css: a.css });
     },
     // ---- design system export: read-only on the store, the css and the page's saved state.
@@ -380,7 +455,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     // shows from the next load: the result counts the open tabs that need a reload, none are reloaded here.
     save_set: async ({ name, overview, edits, seen }) => {
       const { before, after, on } = await store.saveSet(name, { overview, edits, seen });
-      const key = (e) => JSON.stringify([e.pattern, e.kind, e.payload]);
+      const key = (e) => JSON.stringify([e.pattern, e.kind, e.payload, e.frame]);
       const gone = before.filter((e) => !after.some((x) => key(x) === key(e)));
       const added = after.filter((e) => !before.some((x) => key(x) === key(e)));
       await dropCss(gone);
@@ -395,6 +470,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
             if (!(await access.has(t.url ?? ''))) continue;
             touched.set(t.id, t.url);
             if (needsDebugger(e)) stale.add(t.id);
+            else if (e.frame) await frameCss(t.id, [e], 'insert');
             else if (isTokens(e)) withTokens.add(t.id);
             else await put(t.id, e).catch((err) => warn('insertCSS', err.message));
             if (isComponent(e)) withComponents.add(t.id);
@@ -465,12 +541,33 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     outline: (tabId, target) => runtime.run(tabId, { outline: target, scroll: true }).catch((err) => warn('outline', err.message)),
   };
 
-  const applyEdit = (send, e) =>
-    e.kind === 'js' ? runJs(send, e.payload.code) : setHtml(send, e.payload.selector, e.payload.html, e.payload.mode);
+  const applyEdit = (send, e, contextId) =>
+    e.kind === 'js' ? runJs(send, e.payload.code, { contextId }) : setHtml(send, e.payload.selector, e.payload.html, e.payload.mode, { contextId });
+
+  // Frame edits replay per iframe document, in a map of their own: a subframe's commit must never replace or cancel the
+  // top document's record in `navs`. ponytail: every html/js edit in a frame finds its CDP session again (a few round
+  // trips each); batching consecutive ones would be faster.
+  const frameNavs = new Map(); // `${tabId}:${frameId}` -> {url, documentId, top, done}
+  const frameKey = (tabId, frameId) => `${tabId}:${frameId}`;
+  const FRAME_KINDS = ['css', 'html', 'js'];
+  const frameLive = (key, rec) => frameNavs.get(key) === rec;
+  const topUrlOf = async (tabId) => navs.get(tabId)?.url ?? (await tabs.url(tabId).catch(() => ''));
+  const frameCssNow = (tabId, rec, e) => css.insert(tabId, e.payload.css, { documentIds: [rec.documentId] });
 
   // One record per committed document in a tab; a newer commit replaces it, which cancels pending replay for the old document.
   const navs = new Map();
   const live = (tabId, nav) => navs.get(tabId) === nav;
+
+  async function replayFrameRest(tabId, frameId, key, rec) {
+    await rec.early;
+    const edits = (await store.matchingFrame(rec.top, rec.url, FRAME_KINDS)).filter((e) => !rec.done.has(e.id));
+    for (const e of edits) {
+      if (!frameLive(key, rec)) return;
+      rec.done.add(e.id);
+      const run = e.kind === 'css' ? frameCssNow(tabId, rec, e) : inFrame(tabId, { frameId, documentId: rec.documentId, url: rec.url }, (send, contextId) => applyEdit(send, e, contextId));
+      await run.catch((err) => warn(`edit ${e.id} in frame ${frameId}`, err.message));
+    }
+  }
 
   return {
     commands,
@@ -483,6 +580,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     async onCommitted(tabId, url, documentId) {
       held.delete(tabId); // a new document replays everything: the hold ends with navigation
       heldAt.delete(tabId);
+      for (const k of frameNavs.keys()) if (k.startsWith(`${tabId}:`)) frameNavs.delete(k); // the old document's iframes went with it
       const nav = { url, documentId, done: new Set() };
       navs.set(tabId, nav);
       if (!(await access.has(url))) {
@@ -499,6 +597,50 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
         if (live(tabId, nav)) await syncComponents(tabId, url, { skipEmpty: true }); // no debugger: the marks come from a content script
       })();
       await nav.early;
+    },
+    // An iframe's document committed (any depth, also one added after the page loaded): its leading css goes in now.
+    async onFrameCommitted(tabId, frameId, url, documentId) {
+      const key = frameKey(tabId, frameId);
+      const rec = { url, documentId, done: new Set(), top: await topUrlOf(tabId) };
+      frameNavs.set(key, rec);
+      if (!(await access.has(url)) || !(await access.has(rec.top))) {
+        rec.blocked = true; // no access to the iframe's site or to the tab's: replay nothing in it
+        return;
+      }
+      rec.early = (async () => {
+        for (const e of await store.matchingFrame(rec.top, url, FRAME_KINDS)) {
+          if (e.kind !== 'css' || !frameLive(key, rec)) break;
+          rec.done.add(e.id);
+          await frameCssNow(tabId, rec, e).catch((err) => warn(`edit ${e.id} in frame ${frameId}`, err.message));
+        }
+      })();
+      await rec.early;
+    },
+    // The iframe's DOM is parsed: the remaining edits in creation order.
+    async onFrameReady(tabId, frameId, url, documentId) {
+      const key = frameKey(tabId, frameId);
+      let rec = frameNavs.get(key);
+      if (rec && (rec.url !== url || (rec.documentId && documentId && rec.documentId !== documentId))) return; // stale document
+      if (!rec) {
+        // worker woke after the commit
+        const top = await topUrlOf(tabId);
+        frameNavs.set(key, (rec = { url, documentId, done: new Set(), top, blocked: !((await access.has(url)) && (await access.has(top))) }));
+      }
+      if (rec.blocked) return;
+      rec.ready = replayFrameRest(tabId, frameId, key, rec);
+      await rec.ready;
+    },
+    // The iframe finished loading: its html edits again (hydration), as for the top frame.
+    async onFrameLoaded(tabId, frameId, url, documentId) {
+      const key = frameKey(tabId, frameId);
+      const rec = frameNavs.get(key);
+      if (!rec || rec.blocked || rec.url !== url || (rec.documentId && documentId && rec.documentId !== documentId)) return;
+      await rec.ready;
+      const edits = await store.matchingFrame(rec.top, url, ['html']);
+      for (const e of edits) {
+        if (!frameLive(key, rec)) return;
+        await inFrame(tabId, { frameId, documentId: rec.documentId, url }, (send, contextId) => applyEdit(send, e, contextId)).catch((err) => warn(`edit ${e.id} in frame ${frameId}`, err.message));
+      }
     },
     // webNavigation.onDOMContentLoaded: the remaining edits in creation order; a failing edit is skipped.
     // Abandoned as soon as the tab commits another document.

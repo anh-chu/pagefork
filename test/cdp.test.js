@@ -183,3 +183,97 @@ test('sessions: an attach that succeeds while another client holds the tab (Dia)
   const s = createSessions(dbg);
   await assert.rejects(s.send(5), /^Error: another extension or DevTools is using the debugger on this tab$/);
 });
+
+// ---- frame contexts
+test('runJs and getHtml with a contextId pass it on every Runtime.evaluate; without one no contextId is sent', async () => {
+  const calls = [];
+  const send = async (m, p) => (calls.push([m, p]), { result: { type: 'string', value: 'x' } });
+  await runJs(send, '1', { contextId: 7 });
+  await getHtml(send, 'p', { contextId: 7 });
+  assert.ok(calls.filter(([m]) => m === 'Runtime.evaluate').every(([, p]) => p.contextId === 7));
+  calls.length = 0;
+  await runJs(send, '1');
+  await getHtml(send, 'p');
+  assert.ok(calls.every(([, p]) => !('contextId' in p)));
+});
+
+test('runJs: the timeout sends terminateExecution through the same send (the frame\'s session)', async () => {
+  const seen = [];
+  const send = (m) => (seen.push(m), m === 'Runtime.evaluate' ? new Promise(() => {}) : Promise.resolve({}));
+  await assert.rejects(runJs(send, 'while(1);', { timeoutMs: 20, contextId: 3 }), /still running/);
+  assert.ok(seen.includes('Runtime.terminateExecution'));
+});
+
+test('setHtml in a context: evaluate then DOM.requestNode then DOM.setOuterHTML; 0 or 2 matches throw "matched N elements"', async () => {
+  const calls = [];
+  let count = 1;
+  const send = async (m, p) => {
+    calls.push(m);
+    if (m === 'Runtime.evaluate') return p.expression.endsWith('.length') ? { result: { type: 'number', value: count } } : { result: { type: 'object', objectId: 'o1' } };
+    if (m === 'DOM.requestNode') return { nodeId: 9 };
+    return {};
+  };
+  await setHtml(send, '#x', '<i></i>', 'outer', { contextId: 5 });
+  assert.deepEqual(calls.filter((m) => m !== 'Runtime.releaseObject'), ['Runtime.evaluate', 'Runtime.evaluate', 'DOM.getDocument', 'DOM.requestNode', 'DOM.setOuterHTML']);
+  for (count of [0, 2]) await assert.rejects(setHtml(send, '#x', '<i></i>', 'outer', { contextId: 5 }), new RegExp(`matched ${count} elements`));
+});
+
+test('setHtml without a context keeps today\'s call sequence', async () => {
+  const calls = [];
+  const send = async (m) => (calls.push(m), m === 'DOM.getDocument' ? { root: { nodeId: 1 } } : m === 'DOM.querySelectorAll' ? { nodeIds: [2] } : {});
+  await setHtml(send, '#x', '<i></i>');
+  assert.deepEqual(calls, ['DOM.getDocument', 'DOM.querySelectorAll', 'DOM.setOuterHTML']);
+});
+
+// A fake chrome.debugger with a page whose frames are known by their markers. root -> A (same process, context 11); child session s1
+// (an out-of-process iframe, context 21) holds a grandchild session s2 (context 31), which is only announced when asked of s1.
+function fakeDbg(marks) {
+  const log = [];
+  let onEvent;
+  const dbg = {
+    attach: async () => {},
+    sendCommand: async (src, method, params) => {
+      log.push([src.sessionId ?? 'root', method, params?.autoAttach]);
+      const emit = (s, m, p) => onEvent({ tabId: 1, ...(s && { sessionId: s }) }, m, p);
+      if (method === 'Target.setAutoAttach' && params.autoAttach) {
+        if (!src.sessionId) emit(undefined, 'Target.attachedToTarget', { sessionId: 's1' });
+        if (src.sessionId === 's1') emit('s1', 'Target.attachedToTarget', { sessionId: 's2' });
+      }
+      if (method === 'Runtime.enable') {
+        const ids = { root: [11], s1: [21], s2: [31] }[src.sessionId ?? 'root'];
+        for (const id of ids) emit(src.sessionId, 'Runtime.executionContextCreated', { context: { id, auxData: { isDefault: true } } });
+        emit(src.sessionId, 'Runtime.executionContextCreated', { context: { id: 1000, auxData: { isDefault: false } } });
+      }
+      if (method === 'Runtime.evaluate' && params.contextId !== undefined) return { result: { value: marks[`${src.sessionId ?? 'root'}:${params.contextId}`] ?? null } };
+      return { result: { value: 0 } };
+    },
+  };
+  return { dbg, log, bind: (s) => (onEvent = (...a) => s.onEvent(...a)) };
+}
+
+test('sessions.frame finds an out-of-process and a nested frame by its marker, auto-attach goes off then on and recurses into the child', async () => {
+  for (const [key, want] of [['root:11', { sessionId: undefined, contextId: 11 }], ['s1:21', { contextId: 21 }], ['s2:31', { contextId: 31 }]]) {
+    const f = fakeDbg({ [key]: 'tok' });
+    const sessions = createSessions(f.dbg);
+    f.bind(sessions);
+    const got = await sessions.frame(1, 'tok');
+    assert.equal(got.contextId, want.contextId, key);
+    const attach = f.log.filter(([, m]) => m === 'Target.setAutoAttach');
+    assert.deepEqual(attach.slice(0, 2).map(([s, , on]) => [s, on]), [['root', false], ['root', true]], 'off, then on');
+    if (key === 's2:31') assert.ok(attach.some(([s]) => s === 's1'), 'auto-attach was asked of the child session, which is where the nested frame appears');
+  }
+});
+
+test('sessions.frame: the evaluate for the found frame is sent to its own session; no context with the marker gives the frame-gone error', async () => {
+  const f = fakeDbg({ 's1:21': 'tok' });
+  const sessions = createSessions(f.dbg);
+  f.bind(sessions);
+  const got = await sessions.frame(1, 'tok');
+  f.log.length = 0;
+  await got.send('Runtime.evaluate', { expression: '1', contextId: got.contextId });
+  assert.deepEqual(f.log.map(([s, m]) => [s, m]), [['s1', 'Runtime.evaluate']]);
+  const none = fakeDbg({});
+  const s2 = createSessions(none.dbg);
+  none.bind(s2);
+  await assert.rejects(s2.frame(1, 'tok'), /frame context not found/);
+});

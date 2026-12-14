@@ -49,7 +49,7 @@ test('parseBundle rejects files that are not ours or are malformed, with a reada
   };
   assert.throws(() => parseBundle('{oops'), /Not a JSON file/);
   assert.throws(() => parseBundle('{}'), /Not a Pagefork sets file/);
-  assert.throws(() => parseBundle(bad((b) => (b.version = 2))), /Unsupported file version 2/);
+  assert.throws(() => parseBundle(bad((b) => (b.version = 3))), /Unsupported file version 3/);
   assert.throws(() => parseBundle(bad((b) => (b.sets = []))), /no sets/);
   assert.throws(() => parseBundle(bad((b) => (b.sets[0].name = ''))), /name of 1-40/);
   assert.throws(() => parseBundle(bad((b) => (b.sets[0].edits[0].kind = 'exe'))), /unknown edit kind exe/);

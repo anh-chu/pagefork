@@ -242,6 +242,19 @@ test('panel R1: follows the active tab, the edit store and navigation', { skip }
   assert.ok(await p.page.locator('#list').isVisible());
 });
 
+test('an iframe commit (frameId != 0) does not reset the selection or view; the main frame does', { skip }, async (t) => {
+  const p = await open(t, 'rows');
+  const fire = (expr) => p.page.evaluate(expr);
+  await p.page.click('.item:first-child');
+  await p.page.click('text=Before');
+  await fire(() => chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 3 }));
+  await p.settle();
+  assert.equal(await p.page.locator('.seg').isVisible(), true, 'still in the detail view after an iframe commit');
+  await fire(() => chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 }));
+  await p.settle();
+  assert.equal(await p.page.locator('.seg').isVisible(), false, 'the main frame commit does reset it');
+});
+
 test('panel R6: rows, the detail view and the coverage block carry no accent borders (left width equals right width)', { skip }, async (t) => {
   const p = await open(t, 'rows');
   const widths = () => p.page.evaluate(() => ['.item', '#coverage'].map((s) => { const cs = getComputedStyle(document.querySelector(s)); return [cs.borderLeftWidth, cs.borderRightWidth]; }));

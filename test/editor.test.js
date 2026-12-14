@@ -89,3 +89,30 @@ test('invalid JSON shows an error and sends no saveSet; a server error is shown 
   await server.waitForFunction(() => document.getElementById('status').classList.contains('error'));
   assert.equal(await server.locator('#status').textContent(), 'Edit 1: token --a: value has an unclosed string');
 });
+
+test('an edit with a frame shows it in the Frame field and Save returns it; an empty Frame field drops the key; edits without one round-trip with no frame key', { skip }, async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('http://panel.test/**', (r) => {
+    const path = join(EXT, new URL(r.request().url()).pathname);
+    return existsSync(path) ? r.fulfill({ contentType: TYPES[extname(path)] ?? 'text/plain', body: readFileSync(path) }) : r.fulfill({ status: 404, body: '' });
+  });
+  const edits = [
+    { id: 'f1', kind: 'css', pattern: P, frame: 'https://pay.test/*', payload: { css: 'a{}' } },
+    { id: 'f2', kind: 'css', pattern: P, frame: 'https://pay.test/*', payload: { css: 'b{}' } },
+    { id: 'f3', kind: 'js', pattern: P, payload: { code: 'x()' } },
+  ];
+  await page.addInitScript((e) => {
+    window.__sent = [];
+    window.chrome = { runtime: { sendMessage: async (m) => (window.__sent.push(m), m.type === 'setEdits' ? { ok: true, result: { edits: e, overview: '' } } : { ok: true, result: { needReload: 0 } }) } };
+  }, edits);
+  await page.goto('http://panel.test/editor.html?set=S');
+  await page.waitForSelector('.edit');
+  assert.equal(await page.locator('.edit').nth(0).locator('label', { hasText: 'Frame' }).count(), 1);
+  assert.equal(await page.locator('.edit').nth(0).locator('input[placeholder*="iframe"]').inputValue(), 'https://pay.test/*');
+  await page.locator('.edit').nth(1).locator('input[placeholder*="iframe"]').fill('');
+  await page.click('#save');
+  await page.waitForFunction(() => document.getElementById('status').textContent === 'Saved.');
+  const [m] = await saves(page);
+  assert.deepEqual(m.edits.map((x) => [x.id, 'frame' in x ? x.frame : '(none)']), [['f1', 'https://pay.test/*'], ['f2', '(none)'], ['f3', '(none)']]);
+});

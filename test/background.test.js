@@ -42,6 +42,7 @@ async function boot({ edits, session = {}, noBridge = false, tabUrl } = {}) {
   const held = []; // storage reads parked until the test releases them
   const events = { onStartup: ev() };
   const css = []; // ['insert' | 'remove', tabId, text]
+  const targets = []; // the whole target of each insertCSS
   const sessionData = structuredClone(session);
   globalThis.WebSocket = FakeWS;
   globalThis.chrome = {
@@ -62,13 +63,13 @@ async function boot({ edits, session = {}, noBridge = false, tabUrl } = {}) {
     webNavigation: { onCommitted: ev(), onDOMContentLoaded: ev(), onCompleted: ev() },
     debugger: { onDetach: ev(), attach: async () => {}, detach: async () => {}, sendCommand: async () => ({}), onEvent: ev() },
     scripting: {
-      insertCSS: async ({ target, css: text }) => void css.push(['insert', target.tabId, text]),
+      insertCSS: async ({ target, css: text }) => (targets.push(target), void css.push(['insert', target.tabId, text])),
       removeCSS: async ({ target, css: text }) => void css.push(['remove', target.tabId, text]),
       executeScript: async ({ args }) => [{ result: args?.[0]?.detect ? { clusters: [] } : args?.[0]?.inventory ? { counts: {}, clusters: {} } : { count: 0 } }],
     },
   };
   await import(`../extension/background.js?${Math.random()}`);
-  return { badges, held, events, css, sessionData };
+  return { badges, held, events, css, targets, sessionData };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -195,4 +196,32 @@ test('panel blocker 2/3: an outline by rule ids inserts the marker css and is re
   await tick();
   assert.deepEqual(css[0], ['remove', 1, IDS_CSS]);
   assert.ok(css.some((c) => c[0] === 'insert' && c[2] === BTN_CSS), 'e1 restored although the panel last knew another address');
+});
+
+test('iframe events: a subframe commit, DOMContentLoaded and completion go to the frame handlers and never reset the tab; the top frame keeps its own path', async () => {
+  const edits = [
+    { id: 'e1', seq: 1, pattern: 'https://a.com/*', frame: 'https://pay.test/*', kind: 'css', payload: { css: 'f{}' }, set: 'default' },
+    { id: 'e2', seq: 2, pattern: 'https://a.com/*', kind: 'css', payload: { css: 't{}' }, set: 'default' },
+  ];
+  const { held, css, targets, badges } = await boot({ edits, tabUrl: 'https://a.com/' });
+  held.forEach((release) => release());
+  await tick();
+  chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, url: 'https://a.com/', documentId: 'D0' });
+  await tick();
+  assert.deepEqual(css, [['insert', 1, 't{}']], 'the top commit inserts only the top edit');
+  assert.deepEqual(targets, [{ tabId: 1 }], 'css without a target is {tabId} exactly');
+  css.length = targets.length = 0;
+  const badgeCount = badges.length;
+  chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 3, url: 'https://pay.test/card', documentId: 'D3' });
+  chrome.webNavigation.onDOMContentLoaded.fire({ tabId: 1, frameId: 3, url: 'https://pay.test/card', documentId: 'D3' });
+  chrome.webNavigation.onCompleted.fire({ tabId: 1, frameId: 3, url: 'https://pay.test/card', documentId: 'D3' });
+  await tick();
+  assert.deepEqual(css, [['insert', 1, 'f{}']], 'only the frame edit, once');
+  assert.deepEqual(targets, [{ tabId: 1, documentIds: ['D3'] }]);
+  assert.equal(badges.length, badgeCount, 'a subframe commit does not reset the tab badge');
+});
+
+test('debugger.onEvent is registered at top level', async () => {
+  await boot({ edits: [], tabUrl: 'https://a.com/' });
+  assert.equal(chrome.debugger.onEvent.l.length, 1);
 });
