@@ -120,6 +120,7 @@ export async function setHtml(send, selector, html, mode = 'outer', { contextId 
   await send('DOM.setOuterHTML', { nodeId: phId, outerHTML: html });
 }
 
+const SESSION_GONE = /No session with given id|Session with given id not found|Target closed|not attached/i;
 export const FRAME_GONE_MSG = 'frame context not found';
 export const FRAME_MARK = "globalThis[Symbol.for('pagefork.frame')] ?? null";
 
@@ -163,7 +164,8 @@ export function createSessions(dbg) {
       watchers.delete(watch);
     }
     out.push(sessionId);
-    for (const k of kids) await discover(tabId, k, out);
+    // A sibling that detached (removed, or moved process) while we looked is not the frame we want: skip it.
+    for (const k of kids) await discover(tabId, k, out).catch((e) => { if (!SESSION_GONE.test(e.message)) throw e; });
   }
   // The default (main world) execution contexts of one session, from the events Runtime.enable replays.
   async function contexts(tabId, sessionId) {
@@ -195,7 +197,8 @@ export function createSessions(dbg) {
       await discover(tabId, undefined, found);
       for (const sessionId of found) {
         const send = sendTo(tabId, sessionId);
-        for (const contextId of await contexts(tabId, sessionId)) {
+        const ids = await contexts(tabId, sessionId).catch((e) => { if (SESSION_GONE.test(e.message) && sessionId) return []; throw e; });
+        for (const contextId of ids) {
           // bare Runtime.evaluate: evaluate() would grant user activation to every frame probed
           const seen = await send('Runtime.evaluate', { expression: FRAME_MARK, contextId, returnByValue: true }).then((r) => r.result?.value, () => null); // a context that went away is not it
           if (seen === mark) return { send, contextId, done: () => sendTo(tabId, undefined)('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}) };

@@ -64,14 +64,14 @@ test('bundle: no frame edits stays version 1 without a frame key; one frame edit
   assert.equal(imported.pattern, TOPG);
 });
 
-test('bundle: parseBundle accepts versions 1 and 2, rejects 3 and an empty or 2001-character frame', () => {
+test('bundle: parseBundle accepts versions 1 and 2, rejects 3 and an empty or 8193-character frame', () => {
   const file = (version, frame) => ({ format: 'pagefork/sets', version, sets: [{ name: 'n', edits: [{ pattern: TOPG, kind: 'css', payload: { css: 'a{}' }, ...(frame !== undefined && { frame }) }] }] });
   assert.ok(parseBundle(file(1)));
   assert.ok(parseBundle(file(2, FR)));
   assert.throws(() => parseBundle(file(3)), /Unsupported file version 3/);
   assert.throws(() => parseBundle(file(2, '')), /invalid frame pattern/);
-  assert.throws(() => parseBundle(file(2, 'x'.repeat(2001))), /invalid frame pattern/);
-  assert.ok(parseBundle(file(2, 'x'.repeat(2000))));
+  assert.throws(() => parseBundle(file(2, 'x'.repeat(8193))), /invalid frame pattern/);
+  assert.ok(parseBundle(file(2, 'x'.repeat(8192))));
   assert.equal(makeBundle([{ name: 'n' }], []).version, 1);
 });
 
@@ -303,4 +303,55 @@ test('save_set keeps frame, and a changed frame counts as a changed edit', async
   assert.deepEqual(r.log.filter((l) => l[0] === 'remove').map((l) => l[3]), [{ frameIds: [5] }]);
   assert.deepEqual(r.log.filter((l) => l[0] === 'insert').map((l) => l[3]), [{ frameIds: [5] }]);
   assert.equal((await r.store.list())[0].frame, 'https://pay.test/card*');
+});
+
+// ---- review blockers
+test('a page error in a frame that has not navigated is returned as the page error', async () => {
+  const r = rig();
+  r.failWith('ReferenceError: x is not defined');
+  await assert.rejects(r.c.commands.run_js({ tabId: 1, code: 'x', ...F5 }), /ReferenceError: x is not defined/);
+});
+
+test('a page error in a frame whose document changed by then reports the navigation instead', async () => {
+  const r = rig();
+  r.failWith('ReferenceError: x is not defined');
+  r.setDoc(5, 'D5-new');
+  await assert.rejects(r.c.commands.run_js({ tabId: 1, code: 'x', ...F5 }), /navigated during the call/);
+});
+
+test('frame calls queue per tab: another tab is not held up by a stuck one', async () => {
+  const r = rig();
+  const release = r.hold();
+  const a = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 }); // stuck at sessions.frame
+  await flush();
+  const b = r.c.commands.run_js({ tabId: 2, code: '2', ...F5 });
+  await flush();
+  assert.ok(r.log.filter((l) => l[0] === 'mark').some((l) => l[1] === 2), 'tab 2 started while tab 1 was held');
+  release();
+  await Promise.allSettled([a, b]);
+});
+
+test('a frame call that waited past the bridge deadline in its tab queue is not started', async (t) => {
+  const r = rig();
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const release = r.hold();
+  const first = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 });
+  await flush();
+  const second = r.c.commands.run_js({ tabId: 1, code: 'mutate()', ...F5 });
+  await flush();
+  t.mock.timers.tick(11000);
+  release();
+  await first;
+  await assert.rejects(second, /was not started/);
+  assert.ok(!r.cdp.some(([, p]) => p?.expression === 'mutate()'), 'the late call never ran');
+});
+
+test('a long frame pattern the bridge accepts saves, exports and imports back', async () => {
+  const long = `https://pay.test/card?${'q=1&'.repeat(506)}`; // 2,030 characters
+  assert.ok(long.length > 2000);
+  const s = createEditStore(memStorage());
+  await s.add(frameEdit('css', { frame: long, set: 'long' }));
+  const t = createEditStore(memStorage());
+  await t.importSets(JSON.stringify(await s.exportSets(['long'])));
+  assert.equal((await t.list())[0].frame, long);
 });

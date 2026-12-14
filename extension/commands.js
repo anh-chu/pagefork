@@ -73,11 +73,15 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   // away can resolve undefined, so the document id is compared again after the call.
   const GONE = /No document with id|No frame with id|Execution context was destroyed|Cannot find context with specified id|No session with given id|Frame with ID \d+ was removed|Inspected target navigated or closed/i;
   const navigatedErr = (f) => new Error(`Frame ${f.url} navigated during the call; the result was discarded`);
-  // One frame call at a time per worker: the auto-attach switch-off/on that finds child sessions must not detach
-  // sessions another call is still using.
-  let frameTurn = Promise.resolve();
-  const inFrame = (tabId, f, fn) => {
-    const run = frameTurn.then(async () => {
+  // One frame call at a time per tab: the auto-attach switch-off/on that finds child sessions must not detach sessions
+  // another call on the same tab is still using. Other tabs are not held up. A bridge call waits at most QUEUE_WAIT_MS
+  // for its turn: past that the bridge has reported a timeout, so running it then would mutate a page after the failure.
+  const QUEUE_WAIT_MS = 10000;
+  const frameTurns = new Map(); // tabId -> tail of that tab's queue
+  const inFrame = (tabId, f, fn, { maxWaitMs } = {}) => {
+    const queuedAt = Date.now();
+    const run = (frameTurns.get(tabId) ?? Promise.resolve()).then(async () => {
+      if (maxWaitMs !== undefined && Date.now() - queuedAt > maxWaitMs) throw new Error('Another call on this tab\'s frames is still running; the call was not started. Try again');
       const token = `pf${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
       let ctx;
       let marked = false;
@@ -90,13 +94,19 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
         if (!now || now.documentId !== f.documentId) throw navigatedErr(f);
         return result;
       } catch (e) {
-        throw GONE.test(e.message) || e.message === FRAME_GONE_MSG ? navigatedErr(f) : e;
+        if (e.message === navigatedErr(f).message) throw e;
+        // A failure is the page's own error unless the frame moved on: look at the document before deciding.
+        const now = await frames.get(tabId, f.frameId).catch(() => null);
+        if (!now || now.documentId !== f.documentId || GONE.test(e.message) || e.message === FRAME_GONE_MSG) throw navigatedErr(f);
+        throw e;
       } finally {
         if (marked) await frames.unmark(tabId, f.documentId, token).catch(() => {});
         await ctx?.done?.();
       }
     });
-    frameTurn = run.catch(() => {});
+    const tail = run.catch(() => {});
+    frameTurns.set(tabId, tail);
+    tail.then(() => frameTurns.get(tabId) === tail && frameTurns.delete(tabId));
     return run;
   };
   const noFrameAccess = (url) => {
@@ -110,7 +120,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     await needAccess(a.tabId);
     if (!(await access.has(a.frameUrl))) throw new Error(noFrameAccess(a.frameUrl));
     await tabs.wake(a.tabId);
-    return inFrame(a.tabId, frameOf(a), fn);
+    return inFrame(a.tabId, frameOf(a), fn, { maxWaitMs: QUEUE_WAIT_MS });
   };
   // css of frame edits into (insert) or out of (remove) every iframe of the tab they cover.
   const frameCss = async (tabId, edits, op) => {

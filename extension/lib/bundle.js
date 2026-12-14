@@ -6,6 +6,7 @@ export const VERSION = 1;
 export const FRAME_VERSION = 2; // written only when an exported edit carries a frame pattern, so old extensions refuse it instead of misapplying it
 export const KINDS = ['css', 'html', 'js', 'component', 'tokens'];
 const MAX_EDITS = 500;
+export const MAX_FRAME_PATTERN = 8192; // the bridge's `frame` limit: a pattern it accepts and saves must export and import back
 export const LEVELS = ['restyle', 'reshape', 'replace'];
 export const POSITIONS = ['before', 'after', 'prepend', 'append'];
 const NAME = /^[A-Za-z0-9_-]{1,40}$/;
@@ -113,7 +114,7 @@ export function parseBundle(text) {
       if (!str(e.pattern, 2000)) throw new Error(`Set "${s.name}": an edit has no URL pattern`);
       const bad = checkPayload(e.kind, e.payload);
       if (bad) throw new Error(`Set "${s.name}": ${bad}`);
-      if (e.frame !== undefined && !str(e.frame, 2000)) throw new Error(`Set "${s.name}": an edit has an invalid frame pattern`);
+      if (e.frame !== undefined && !str(e.frame, MAX_FRAME_PATTERN)) throw new Error(`Set "${s.name}": an edit has an invalid frame pattern`);
       if (e.note !== undefined && !str(e.note, 200)) throw new Error(`Set "${s.name}": a note is too long`);
     }
     count += s.edits.length;

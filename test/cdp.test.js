@@ -277,3 +277,27 @@ test('sessions.frame: the evaluate for the found frame is sent to its own sessio
   none.bind(s2);
   await assert.rejects(s2.frame(1, 'tok'), /frame context not found/);
 });
+
+test('sessions.frame: a sibling OOPIF that detaches during discovery is skipped; the selected same-process frame is still found', async () => {
+  const f = fakeDbg({ 'root:11': 'tok' });
+  const real = f.dbg.sendCommand;
+  f.dbg.sendCommand = async (src, method, params) => {
+    if (src.sessionId === 's1') throw new Error('No session with given id');
+    return real(src, method, params);
+  };
+  const sessions = createSessions(f.dbg);
+  f.bind(sessions);
+  assert.equal((await sessions.frame(1, 'tok')).contextId, 11);
+});
+
+test('sessions.frame: a real failure on the root session is not swallowed', async () => {
+  const f = fakeDbg({});
+  const real = f.dbg.sendCommand;
+  f.dbg.sendCommand = async (src, method, params) => {
+    if (!src.sessionId && method === 'Target.setAutoAttach') throw new Error('boom');
+    return real(src, method, params);
+  };
+  const sessions = createSessions(f.dbg);
+  f.bind(sessions);
+  await assert.rejects(sessions.frame(1, 'tok'), /boom/);
+});

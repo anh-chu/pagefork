@@ -5,7 +5,7 @@ const persist = z.boolean().default(false).describe('also store the edit and rea
 const persistNoop = z.boolean().default(false).describe('accepted for uniformity; has no effect on this tool');
 const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit (* wildcard, e.g. https://*.example.com/* for every subdomain); default is the tab origin + path');
 const set = z.string().min(1).max(40).optional().describe('named set for a persisted edit (default "default"); saving into a set switches it on');
-const frame = z.string().min(1).optional().describe('URL glob (* wildcard) of one iframe in the tab, cross-origin or not; default is the page itself. Needs exactly one matching iframe. A persisted edit with frame applies to every iframe matching it on pages matching pattern; cross-origin iframes need Pagefork on all sites');
+const frame = z.string().min(1).max(8192).optional().describe('URL glob (* wildcard) of one iframe in the tab, cross-origin or not; default is the page itself. Needs exactly one matching iframe. A persisted edit with frame applies to every iframe matching it on pages matching pattern; cross-origin iframes need Pagefork on all sites');
 const componentFields = z.strictObject({
   css: z.string().min(1).max(200000).optional(),
   template: z.string().min(1).max(200000).optional(),
