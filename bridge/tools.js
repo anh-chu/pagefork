@@ -11,6 +11,7 @@ const componentFields = z.strictObject({
   level: z.enum(['restyle', 'reshape', 'replace']).optional(),
   position: z.enum(['before', 'after', 'prepend', 'append']).optional(),
 });
+const shot = z.boolean().default(false).describe('also return a screenshot of the edited area');
 const note = z.string().min(1).max(200).optional().describe('one line saying what this persisted edit does, shown in the extension popup');
 
 export const INSTRUCTIONS =
@@ -20,7 +21,8 @@ export const INSTRUCTIONS =
   'Sets can be on together. Use list_sets to see which are on, use_set to switch them. Make a set aware of others when they clash: ' +
   'the page always has <html data-pagefork-sets="name1 name2"> listing the sets that are on (also with no bridge connection), ' +
   'so css can use html[data-pagefork-sets~="compact"] .x {...}, and js can read document.documentElement.dataset.pageforkSets ' +
-  'and listen for window "pagefork:sets" events (event.detail.on is the list), which fire whenever sets switch without a reload.';
+  'and listen for window "pagefork:sets" events (event.detail.on is the list), which fire whenever sets switch without a reload. ' +
+  'Several agents can share the browser: the first one to change a tab owns it until idle for 5 minutes (others get an error); open_tab without tab gives you a tab of your own.';
 
 export const TOOLS = [
   { name: 'list_tabs', description: 'List open Chrome tabs (id, url, title).', shape: {} },
@@ -32,7 +34,7 @@ export const TOOLS = [
   {
     name: 'set_html',
     description: 'Replace an element (outer) or its children (inner). The selector must match exactly one element.',
-    shape: { tab, selector: z.string().min(1), html: z.string(), mode: z.enum(['outer', 'inner']).default('outer'), persist, pattern, set, note },
+    shape: { tab, selector: z.string().min(1), html: z.string(), mode: z.enum(['outer', 'inner']).default('outer'), shot, persist, pattern, set, note },
   },
   {
     name: 'set_component',
@@ -55,6 +57,7 @@ export const TOOLS = [
       position: z.enum(['before', 'after', 'prepend', 'append']).optional().describe('required for reshape'),
       variants: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), componentFields).optional().describe('named overrides of css, template, level and position'),
       variant: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).optional().describe('the variant in use; a key of variants'),
+      shot,
       persist,
       pattern,
       set,
@@ -107,10 +110,10 @@ export const TOOLS = [
       persist: persistNoop,
     },
   },
-  { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), persist, pattern, set, note } },
+  { name: 'add_css', description: 'Inject CSS into the page (works under strict CSP).', shape: { tab, css: z.string().min(1), shot, persist, pattern, set, note } },
   {
     name: 'run_js',
-    description: 'Evaluate JavaScript in the page main world via the debugger. Returns the JSON result, or the page error message.',
+    description: 'Evaluate JavaScript in the page main world via the debugger. Returns the JSON result (plus any console output it made), or the page error message.',
     shape: { tab, code: z.string().min(1), persist, pattern, set, note },
   },
   { name: 'list_edits', description: 'List persisted edits and the sets they belong to (with overviews and on/off state).', shape: {} },
@@ -153,8 +156,9 @@ export const TOOLS = [
   { name: 'clear_edits', description: 'Remove persisted edits whose pattern equals or glob-matches the given pattern; * removes all.', shape: { pattern: z.string().min(1), persist: persistNoop } },
   {
     name: 'screenshot',
-    description: 'Capture the tab as a JPEG you can see (works on background tabs while the debugger is free). If another extension or DevTools holds the debugger, falls back to the visible area of the tab, which must then be the visible tab of its window and needs Pagefork on all sites. The result says which method was used. Also saved to a file whose path is returned.',
-    shape: { tab, fullPage: z.boolean().default(false).describe('the whole scrollable page (height capped) instead of the viewport') },
+    description: 'Capture the tab as a JPEG you can see (works on background tabs while the debugger is free). If another extension or DevTools holds the debugger, falls back to the visible area of the tab (a background tab is briefly brought to the front, then the previous tab is restored; the window must not be minimized) and needs Pagefork on all sites. The result says which method was used. Also saved to a file whose path is returned.',
+    shape: { tab, fullPage: z.boolean().default(false).describe('the whole scrollable page (height capped) instead of the viewport'), selector: z.string().min(1).optional().describe('CSS selector: capture only its first match (needs the debugger)') },
   },
   { name: 'reload_tab', description: 'Reload a tab.', shape: { tab, persist: persistNoop } },
+  { name: 'open_tab', description: 'Open an http(s) URL in a new tab, or in tab if given (e.g. a New Tab page). Waits for load.', shape: { url: z.string().url(), tab: tab.optional(), persist: persistNoop } },
 ];

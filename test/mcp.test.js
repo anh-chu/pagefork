@@ -10,9 +10,11 @@ import { startDaemon, fakeExtension, freePort, TOKEN, until, sleep } from './hel
 
 const SHIM = new URL('../bridge/mcp-stdio.js', import.meta.url).pathname;
 const tabs = [{ id: 5, url: 'https://a.com/p', title: 'A' }];
-const handler = (cmd) => {
+const handler = (cmd, args) => {
   if (cmd === 'list_tabs') return tabs;
   if (cmd === 'run_js') return { value: { a: 1 } };
+  if (cmd === 'open_tab') return args.tabId ?? 9;
+  if (cmd === 'add_css' || cmd === 'set_html' || cmd === 'set_component') return { matched: 1 };
   if (cmd === 'screenshot') return { data: Buffer.from('jpeg-bytes').toString('base64'), method: 'debugger' };
   throw new Error('Error: boom');
 };
@@ -40,7 +42,7 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.match(client.getInstructions(), /data-pagefork-sets/);
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'detect_components', 'export_design_system', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'set_tokens', 'use_set', 'use_variant'],
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'detect_components', 'export_design_system', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'open_tab', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'set_tokens', 'use_set', 'use_variant'],
     );
     const sc = tools.find((x) => x.name === 'set_component').inputSchema.properties;
     assert.deepEqual([sc.level.enum, sc.position.enum], [['restyle', 'reshape', 'replace'], ['before', 'after', 'prepend', 'append']]);
@@ -50,7 +52,7 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     const dc = tools.find((x) => x.name === 'detect_components').inputSchema.properties;
     assert.deepEqual([dc.minCount.default, dc.limit.default], [1, 30]);
     assert.equal(dc.minCount.minimum, 1);
-    for (const name of ['set_html', 'set_component', 'set_tokens', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab', 'use_variant']) {
+    for (const name of ['set_html', 'set_component', 'set_tokens', 'add_css', 'run_js', 'remove_edit', 'clear_edits', 'reload_tab', 'open_tab', 'use_variant']) {
       const t = tools.find((x) => x.name === name);
       assert.equal(t.inputSchema.properties.persist.type, 'boolean', name);
     }
@@ -199,6 +201,79 @@ test('set_component css over the bundle limit is refused up front, so every save
     assert.equal(tools.find((x) => x.name === 'set_component').inputSchema.properties.css.maxLength, 200000);
   } finally {
     await client.close();
+    await d.daemon.stop();
+  }
+});
+
+test('open_tab navigates a given tab or opens a new one, http(s) only', async () => {
+  const d = await startDaemon();
+  const seen = [];
+  const ext = fakeExtension({ port: d.port, handler: (cmd, args) => (seen.push([cmd, args]), handler(cmd, args)) });
+  await ext.ready;
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    assert.match(text(await client.callTool({ name: 'open_tab', arguments: { tab: 5, url: 'https://b.com/' } })), /tab 5$/);
+    assert.deepEqual(seen.at(-1), ['open_tab', { tabId: 5, url: 'https://b.com/' }]);
+    assert.match(text(await client.callTool({ name: 'open_tab', arguments: { url: 'https://b.com/' } })), /tab 9$/);
+    assert.equal(seen.at(-1)[1].tabId, undefined);
+    assert.equal((await client.callTool({ name: 'open_tab', arguments: { url: 'javascript:alert(1)' } })).isError, true);
+  } finally {
+    ext.stop();
+    await client.close();
+    await d.daemon.stop();
+  }
+});
+
+test('shot:true returns a screenshot with the edit (clipped for set_component, plain for add_css); selector and console pass through', async () => {
+  const d = await startDaemon();
+  const seen = [];
+  const ext = fakeExtension({
+    port: d.port,
+    handler: (cmd, args) => {
+      seen.push([cmd, args]);
+      if (cmd === 'run_js') return { value: 1, console: ['log: a', 'warn: b'] };
+      return handler(cmd, args);
+    },
+  });
+  await ext.ready;
+  const client = await shim({ LEB_RPC_PORT: String(d.rpcPort) });
+  try {
+    const css = await client.callTool({ name: 'add_css', arguments: { tab: 5, css: 'a{}', shot: true } });
+    assert.match(text(css), /^OK\nhttps:\/\/a\.com\/p\nSaved /);
+    assert.equal(css.content[1].type, 'image');
+    assert.equal(seen.filter(([c]) => c === 'screenshot').at(-1)[1].selector, undefined);
+    const comp = await client.callTool({ name: 'set_component', arguments: { tab: 5, name: 'x', selector: 'b', css: 'a{}', shot: true } });
+    assert.equal(seen.filter(([c]) => c === 'screenshot').at(-1)[1].selector, '[data-pagefork-c="x"]:not([data-pagefork-hidden]),[data-pagefork-r="x"]');
+    assert.match(text(comp), /^Matched 1 element\(s\)\nhttps/);
+    const plain = await client.callTool({ name: 'add_css', arguments: { tab: 5, css: 'a{}' } });
+    assert.equal(text(plain), 'OK');
+    assert.equal(plain.content.length, 1);
+    await client.callTool({ name: 'screenshot', arguments: { tab: 5, selector: '.c' } });
+    assert.equal(seen.filter(([c]) => c === 'screenshot').at(-1)[1].selector, '.c');
+    assert.equal(text(await client.callTool({ name: 'run_js', arguments: { tab: 5, code: '1' } })), '1\nconsole:\nlog: a\nwarn: b');
+  } finally {
+    ext.stop();
+    await client.close();
+    await d.daemon.stop();
+  }
+});
+
+test('two MCP clients are two sessions: the second cannot change a tab the first changed, but can read it', async () => {
+  const d = await startDaemon();
+  const ext = fakeExtension({ port: d.port, handler });
+  await ext.ready;
+  const [a, b] = await Promise.all([shim({ LEB_RPC_PORT: String(d.rpcPort) }), shim({ LEB_RPC_PORT: String(d.rpcPort) })]);
+  try {
+    assert.ok(!(await a.callTool({ name: 'run_js', arguments: { tab: 5, code: '1' } })).isError);
+    const denied = await b.callTool({ name: 'run_js', arguments: { tab: 5, code: '1' } });
+    assert.equal(denied.isError, true);
+    assert.match(text(denied), /in use by another session/);
+    assert.ok(!(await b.callTool({ name: 'list_tabs', arguments: {} })).isError);
+    assert.equal(JSON.parse(text(await b.callTool({ name: 'list_tabs', arguments: {} })))[0].owner, 'other session');
+  } finally {
+    ext.stop();
+    await a.close();
+    await b.close();
     await d.daemon.stop();
   }
 });
