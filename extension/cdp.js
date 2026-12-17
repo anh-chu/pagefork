@@ -221,7 +221,13 @@ export async function screenshot(send, { fullPage = false, selector } = {}) {
     params.captureBeyondViewport = true;
     params.clip = { x: 0, y: 0, width: size.width, height: Math.min(size.height, MAX_SHOT_HEIGHT), scale: 1 };
   }
-  return (await send('Page.captureScreenshot', params)).data;
+  try {
+    return (await send('Page.captureScreenshot', params)).data;
+  } finally {
+    // captureBeyondViewport resizes the tab's layout to the clip; if the browser fails to restore it the tab stays at the
+    // clip's size, cropped in the window, and a reload does not undo it. Drop any leftover override.
+    if (params.captureBeyondViewport) await send('Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
+  }
 }
 
 // One element's box (document coordinates, css px) as a PNG, base64. Capped so a huge element stays bounded.

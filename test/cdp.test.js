@@ -151,6 +151,26 @@ test('screenshot: viewport by default; fullPage clips to the content size, heigh
   assert.deepEqual(p.clip, { x: 0, y: 0, width: 1200, height: MAX_SHOT_HEIGHT, scale: 1 });
 });
 
+test('screenshot: a beyond-viewport capture (selector or fullPage) clears the size override afterwards, even when the capture fails', async () => {
+  for (const opts of [{ selector: '#a' }, { fullPage: true }]) {
+    for (const fail of [false, true]) {
+      const calls = [];
+      const send = async (m, p) => {
+        calls.push(m);
+        if (m === 'Runtime.evaluate') return { result: { value: { x: 0, y: 0, width: 1790, height: 1063 } } };
+        if (m === 'Page.getLayoutMetrics') return { cssContentSize: { width: 1790, height: 1063 } };
+        if (m === 'Page.captureScreenshot' && fail) throw new Error('boom');
+        return { data: 'QUJD' };
+      };
+      await screenshot(send, opts).catch(() => {});
+      assert.equal(calls.at(-1), 'Emulation.clearDeviceMetricsOverride', JSON.stringify([opts, fail]));
+    }
+  }
+  const calls = [];
+  await screenshot(async (m) => (calls.push(m), { data: 'QUJD' }));
+  assert.deepEqual(calls, ['Page.captureScreenshot'], 'a plain viewport shot sends nothing else');
+});
+
 test('sessions: another holder of the debugger gives a clear message and is not cached; our own surviving attach is reused', async () => {
   let probe = 'not attached';
   let attaches = 0;
