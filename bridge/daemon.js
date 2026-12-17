@@ -86,6 +86,24 @@ export function createDaemon({
   const saved = (r) => `OK, persisted as ${r.editId} in set "${r.set}" (pattern ${r.pattern})`;
   const json = (v) => JSON.stringify(v, null, 2);
 
+  async function shoot(tab, { fullPage, selector }) {
+    const { data, method, note } = await call('screenshot', { tabId: tab.id, fullPage, selector });
+    await mkdir(shotDir, { recursive: true });
+    const file = path.join(shotDir, `tab${tab.id}-${Date.now()}.jpg`);
+    await writeFile(file, Buffer.from(data, 'base64'));
+    return { text: `${tab.url}\nSaved ${file}\nmethod: ${method}${note ? ` (${note})` : ''}`, image: { data, mimeType: 'image/jpeg' } };
+  }
+  // An edit's text, plus a screenshot of the edited area when asked; a failed shot never hides that the edit went in.
+  const withShot = async (a, tab, text, selector) => {
+    if (!a.shot) return text;
+    try {
+      const s = await shoot(tab, { selector });
+      return { text: `${text}\n${s.text}`, image: s.image };
+    } catch (e) {
+      return `${text}\n(screenshot failed: ${e.message})`;
+    }
+  };
+
   const handlers = {
     list_tabs: async () => json(await call('list_tabs')),
     get_html: async (a) => {
@@ -95,13 +113,13 @@ export function createDaemon({
     set_html: async (a) => {
       const tab = await target(a.tab);
       const r = await call('set_html', { tabId: tab.id, selector: a.selector, html: a.html, mode: a.mode, ...persisted(a, tab) });
-      return r.editId ? saved(r) : 'OK';
+      return withShot(a, tab, r.editId ? saved(r) : 'OK', a.mode === 'outer' ? undefined : a.selector);
     },
     set_component: async (a) => {
       const tab = await target(a.tab);
       const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, fingerprint: a.fingerprint, css: a.css, level: a.level, template: a.template, position: a.position, variants: a.variants, variant: a.variant, ...persisted(a, tab) });
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
-      return `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`;
+      return withShot(a, tab, `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`, r.matched ? `[data-pagefork-c="${a.name}"]:not([data-pagefork-hidden]),[data-pagefork-r="${a.name}"]` : undefined);
     },
     set_tokens: async (a) => {
       const tab = await target(a.tab);
@@ -123,13 +141,14 @@ export function createDaemon({
     add_css: async (a) => {
       const tab = await target(a.tab);
       const r = await call('add_css', { tabId: tab.id, css: a.css, ...persisted(a, tab) });
-      return r.editId ? saved(r) : 'OK';
+      return withShot(a, tab, r.editId ? saved(r) : 'OK');
     },
     run_js: async (a) => {
       const tab = await target(a.tab);
       const r = await call('run_js', { tabId: tab.id, code: a.code, ...persisted(a, tab) });
       const value = r.note === 'undefined' ? 'undefined' : r.note === 'unserializable' ? String(r.value) : JSON.stringify(r.value);
-      return r.editId ? `${value}\n(${saved(r)})` : value;
+      const out = r.console ? `${value}\nconsole:\n${r.console.join('\n')}` : value;
+      return r.editId ? `${out}\n(${saved(r)})` : out;
     },
     list_edits: async () => json(await call('list_edits')),
     describe_set: async (a) => {
@@ -174,18 +193,17 @@ export function createDaemon({
       const r = await call('clear_edits', { pattern: a.pattern });
       return `Removed ${r.removed.length} edit(s)${r.removed.length ? `: ${r.removed.join(', ')}` : ''}`;
     },
-    screenshot: async (a) => {
-      const tab = await target(a.tab);
-      const { data, method, note } = await call('screenshot', { tabId: tab.id, fullPage: a.fullPage });
-      await mkdir(shotDir, { recursive: true });
-      const file = path.join(shotDir, `tab${tab.id}-${Date.now()}.jpg`);
-      await writeFile(file, Buffer.from(data, 'base64'));
-      return { text: `${tab.url}\nSaved ${file}\nmethod: ${method}${note ? ` (${note})` : ''}`, image: { data, mimeType: 'image/jpeg' } };
-    },
+    screenshot: async (a) => shoot(await target(a.tab), a),
     reload_tab: async (a) => {
       const tab = await target(a.tab);
       await call('reload_tab', { tabId: tab.id });
       return `Reloading ${tab.id} ${tab.url}`;
+    },
+    open_tab: async (a) => {
+      if (!/^https?:\/\//i.test(a.url)) throw new Error('open_tab: only http(s) URLs');
+      const tab = a.tab === undefined ? null : await target(a.tab);
+      const id = await call('open_tab', { tabId: tab?.id, url: a.url });
+      return `Opened ${a.url} in tab ${id}`;
     },
   };
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapEvaluateResult, runJs, getHtml, getHtmlExpression, setHtml, createSessions, screenshot, MAX_SHOT_HEIGHT } from '../extension/cdp.js';
+import { mapEvaluateResult, runJs, getHtml, getHtmlExpression, setHtml, createSessions, screenshot, withConsole, MAX_SHOT_HEIGHT } from '../extension/cdp.js';
 
 test('mapEvaluateResult: value, undefined, unserializable, exception', () => {
   assert.deepEqual(mapEvaluateResult({ result: { type: 'object', value: { a: 1 } } }), { value: { a: 1 } });
@@ -182,4 +182,33 @@ test('sessions: an attach that succeeds while another client holds the tab (Dia)
   };
   const s = createSessions(dbg);
   await assert.rejects(s.send(5), /^Error: another extension or DevTools is using the debugger on this tab$/);
+});
+
+test('withConsole: hooks, runs, returns the recorded lines and restores; a throw still restores', async () => {
+  const calls = [];
+  const send = async (m, p) => (calls.push([m, p.expression ?? '']), m === 'Runtime.evaluate' && /return l\.lines/.test(p.expression) ? { result: { value: ['log: hi'] } } : { result: {} });
+  const r = await withConsole(send, async () => 'ran');
+  assert.deepEqual(r, { result: 'ran', lines: ['log: hi'] });
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+  await assert.rejects(withConsole(send, async () => { throw new Error('x'); }), /x\nconsole:\nlog: hi/);
+  assert.equal(calls.length, 2);
+});
+
+test('withConsole: a hook that cannot be installed leaves the run untouched', async () => {
+  const send = async () => { throw new Error('nope'); };
+  assert.deepEqual(await withConsole(send, async () => 1), { result: 1, lines: [] });
+});
+
+test('screenshot with a selector clips to the element in document coordinates', async () => {
+  const seen = [];
+  const send = async (m, p) => {
+    seen.push([m, p]);
+    if (m === 'Runtime.evaluate') return { result: { type: 'object', value: { x: 10, y: 20, width: 100, height: 50 } } };
+    return { data: 'IMG' };
+  };
+  assert.equal(await screenshot(send, { selector: '.card' }), 'IMG');
+  const cap = seen.find(([m]) => m === 'Page.captureScreenshot')[1];
+  assert.deepEqual(cap.clip, { x: 10, y: 20, width: 100, height: 50, scale: 1 });
+  assert.equal(cap.captureBeyondViewport, true);
 });
