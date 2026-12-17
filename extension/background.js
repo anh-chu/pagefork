@@ -14,12 +14,37 @@ const ALARM = 'pagefork-ensure-connected';
 
 // ---- command wiring (chrome.* only at this boundary)
 const WAKE_MS = 5000;
+const OPEN_MS = 10000;
 const SETTLE_MS = 2000; // second html pass after load, for late hydration
 const sessions = createSessions(chrome.debugger);
 const store = createEditStore(chrome.storage.local);
 const tabs = {
   list: async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url ?? '', title: t.title ?? '' })),
   reload: (tabId) => chrome.tabs.reload(tabId),
+  // Resolves with the tab id once it has loaded (at most OPEN_MS). The listener goes in before the navigation starts,
+  // so a fast load is not missed.
+  open: async (tabId, url) => {
+    let done;
+    let want = tabId;
+    const loaded = new Promise((resolve) => (done = resolve));
+    const onUpdated = (id, info) => id === want && info.status === 'complete' && done();
+    const timer = setTimeout(done, OPEN_MS);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    try {
+      if (tabId === undefined) {
+        const t = await chrome.tabs.create({ url });
+        want = t.id;
+        if ((await chrome.tabs.get(t.id)).status === 'complete') done();
+      } else {
+        await chrome.tabs.update(tabId, { url });
+      }
+      await loaded;
+      return want;
+    } finally {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    }
+  },
   url: async (tabId) => (await chrome.tabs.get(tabId)).url ?? '',
   // Reload a discarded tab and wait for it to load (at most WAKE_MS) so commands reach a live page.
   wake: async (tabId) => {

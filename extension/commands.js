@@ -1,4 +1,4 @@
-import { clipShot, getHtml, runJs, screenshot, setHtml, FRAME_GONE_MSG, RUN_JS_TIMEOUT_MS } from './cdp.js';
+import { clipShot, getHtml, runJs, screenshot, setHtml, withConsole, FRAME_GONE_MSG, RUN_JS_TIMEOUT_MS } from './cdp.js';
 import { framesFor } from './lib/frames.js';
 
 import { DEFAULT_SET, KINDS } from './edits.js';
@@ -276,15 +276,17 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     reload_tab: async ({ tabId }) => void (await tabs.reload(tabId)),
     // The iframes of a tab, for the bridge to pick one by URL.
     frames: ({ tabId }) => frames.all(tabId),
+    open_tab: ({ tabId, url }) => tabs.open(tabId, url),
     get_html: ({ tabId, selector, ...f }) =>
       f.frameId === undefined ? withSend(tabId, (send) => getHtml(send, selector)) : withFrame({ tabId, ...f }, (send, contextId) => getHtml(send, selector, { contextId })),
-    screenshot: async ({ tabId, fullPage }) => {
+    screenshot: async ({ tabId, fullPage, selector }) => {
       await needAccess(tabId);
       await tabs.wake(tabId);
       let send;
       try {
         send = await sessions.send(tabId);
       } catch (attachErr) {
+        if (selector) throw new Error(`an element screenshot needs the debugger (${attachErr.message})`);
         try {
           const data = await visible.shot(tabId, { format: 'jpeg', quality: 70 });
           return { data, method: 'captureVisibleTab', ...(fullPage && { note: 'visible area only; full page needs the debugger' }) };
@@ -292,11 +294,15 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
           throw new Error(`${shotErr.message} (debugger: ${attachErr.message})`);
         }
       }
-      return { data: await screenshot(send, { fullPage }), method: 'debugger' };
+      return { data: await screenshot(send, { fullPage, selector }), method: 'debugger' };
     },
     run_js: async (a) => {
-      const r = a.frameId === undefined ? await withSend(a.tabId, (send) => runJs(send, a.code)) : await withFrame(a, (send, contextId, { timeoutMs }) => runJs(send, a.code, { contextId, ...(timeoutMs !== undefined && { timeoutMs: Math.min(timeoutMs, RUN_JS_TIMEOUT_MS) }) }));
-      return { ...r, ...(await remember(a, 'js', { code: a.code })) };
+      // Console capture hooks the top page, so it applies to top-frame calls only.
+      let r;
+      let lines = [];
+      if (a.frameId === undefined) ({ result: r, lines } = await withSend(a.tabId, (send) => withConsole(send, () => runJs(send, a.code))));
+      else r = await withFrame(a, (send, contextId, { timeoutMs }) => runJs(send, a.code, { contextId, ...(timeoutMs !== undefined && { timeoutMs: Math.min(timeoutMs, RUN_JS_TIMEOUT_MS) }) }));
+      return { ...r, ...(lines.length && { console: lines }), ...(await remember(a, 'js', { code: a.code })) };
     },
     set_html: async (a) => {
       if (a.frameId === undefined) await withSend(a.tabId, (send) => setHtml(send, a.selector, a.html, a.mode));

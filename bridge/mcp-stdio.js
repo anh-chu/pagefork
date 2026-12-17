@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, openSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,13 +14,14 @@ const token = ensureToken(s); // first run: create it, so the bridge this shim s
 const { rpcPort, timeoutMs } = s;
 const base = `http://127.0.0.1:${rpcPort}`;
 const logDir = s.dir;
+const session = randomUUID(); // one per MCP client: the bridge keys tab ownership on it
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function post(tool, args) {
   const res = await fetch(`${base}/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ tool, args }),
+    body: JSON.stringify({ tool, args, session }),
     signal: AbortSignal.timeout(tool === 'export_design_system' ? 600000 : 2 * timeoutMs + 5000), // the daemon times tab lookup and command separately; an export captures every component
   });
   return res.json();

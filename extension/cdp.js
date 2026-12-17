@@ -209,9 +209,14 @@ export function createSessions(dbg) {
   };
 }
 
-export async function screenshot(send, { fullPage = false } = {}) {
+export async function screenshot(send, { fullPage = false, selector } = {}) {
   const params = { format: 'jpeg', quality: 70 };
-  if (fullPage) {
+  if (selector) {
+    const { value: r } = await runJs(send, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('No element matches selector ' + ${JSON.stringify(selector)}); const b = e.getBoundingClientRect(); return { x: b.left + scrollX, y: b.top + scrollY, width: b.width, height: b.height }; })()`);
+    if (!r.width || !r.height) throw new Error('Element has no box: ' + selector);
+    params.captureBeyondViewport = true;
+    params.clip = { x: r.x, y: r.y, width: Math.min(r.width, 4000), height: Math.min(r.height, MAX_SHOT_HEIGHT), scale: 1 };
+  } else if (fullPage) {
     const { cssContentSize: size } = await send('Page.getLayoutMetrics', {});
     params.captureBeyondViewport = true;
     params.clip = { x: 0, y: 0, width: size.width, height: Math.min(size.height, MAX_SHOT_HEIGHT), scale: 1 };
@@ -223,4 +228,44 @@ export async function screenshot(send, { fullPage = false } = {}) {
 export async function clipShot(send, r) {
   const params = { format: 'png', captureBeyondViewport: false, clip: { x: r.x, y: r.y, width: Math.min(r.width, 4000), height: Math.min(r.height, 4000), scale: 1 } };
   return (await send('Page.captureScreenshot', params)).data;
+}
+
+// Runs fn() with the page's console.log/info/warn/error/debug recorded; resolves {result, lines}. The page's own console
+// still gets every call. Best effort: if the hook cannot be installed or read back, the run goes ahead without lines.
+const HOOK = '__pageforkConsole';
+const MAX_CONSOLE_LINES = 50;
+const MAX_CONSOLE_CHARS = 500;
+export async function withConsole(send, fn) {
+  const evalIn = (expression) => send('Runtime.evaluate', { expression, returnByValue: true });
+  let hooked = false;
+  try {
+    const r = await evalIn(`(() => {
+      const l = (window.${HOOK} = { lines: [], orig: {} });
+      for (const k of ['log', 'info', 'warn', 'error', 'debug']) {
+        l.orig[k] = console[k];
+        console[k] = (...a) => {
+          if (l.lines.length < ${MAX_CONSOLE_LINES}) l.lines.push(k + ': ' + a.map((x) => { try { return typeof x === 'string' ? x : JSON.stringify(x) ?? String(x); } catch { return String(x); } }).join(' ').slice(0, ${MAX_CONSOLE_CHARS}));
+          return l.orig[k].apply(console, a);
+        };
+      }
+    })()`);
+    hooked = !r.exceptionDetails;
+  } catch {}
+  let lines = [];
+  const unhook = async () => {
+    if (!hooked) return;
+    try {
+      const r = await evalIn(`(() => { const l = window.${HOOK}; if (!l) return []; for (const k in l.orig) console[k] = l.orig[k]; delete window.${HOOK}; return l.lines; })()`);
+      lines = Array.isArray(r.result?.value) ? r.result.value : [];
+    } catch {}
+  };
+  try {
+    const result = await fn();
+    await unhook();
+    return { result, lines };
+  } catch (e) {
+    await unhook();
+    if (lines.length) e.message += `\nconsole:\n${lines.join('\n')}`;
+    throw e;
+  }
 }

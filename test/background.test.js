@@ -116,7 +116,7 @@ test('run_js on a discarded tab reloads it and evaluates once it has loaded', as
   chrome.tabs.onUpdated.fire(1, { status: 'loading' });
   chrome.tabs.onUpdated.fire(1, { status: 'complete' });
   await tick();
-  assert.deepEqual(calls, [['reload', 1], ['Runtime.evaluate'], ['Runtime.evaluate']], 'the first attach probes once, then the code runs');
+  assert.deepEqual(calls, [['reload', 1], ['Runtime.evaluate'], ['Runtime.evaluate'], ['Runtime.evaluate'], ['Runtime.evaluate']], 'the first attach probes once, then the console hook goes in, the code runs and the hook comes out');
   assert.deepEqual(sock.sent.find((m) => m.id === 7), { id: 7, ok: true, result: { value: 2 } });
   assert.equal(chrome.tabs.onUpdated.l.length, 0, 'listener removed');
 });
@@ -224,4 +224,26 @@ test('iframe events: a subframe commit, DOMContentLoaded and completion go to th
 test('debugger.onEvent is registered at top level', async () => {
   await boot({ edits: [], tabUrl: 'https://a.com/' });
   assert.equal(chrome.debugger.onEvent.l.length, 1);
+});
+
+test('open_tab navigates the tab and answers once it has loaded; the listener is gone after', async () => {
+  const { held } = await boot();
+  held.forEach((release) => release());
+  await tick();
+  const [sock] = FakeWS.all;
+  sock.open();
+  sock.recv({ type: 'hello-ok' });
+  const calls = [];
+  chrome.tabs.update = async (id, p) => (calls.push(['update', id, p.url, chrome.tabs.onUpdated.l.length]), { id });
+  sock.recv({ id: 9, cmd: 'open_tab', args: { tabId: 3, url: 'https://b.com/' } });
+  await tick();
+  assert.deepEqual(calls, [['update', 3, 'https://b.com/', 1]], 'listener registered before the navigation starts');
+  assert.equal(sock.sent.find((m) => m.id === 9), undefined, 'no answer before the load completes');
+  chrome.tabs.onUpdated.fire(4, { status: 'complete' });
+  await tick();
+  assert.equal(sock.sent.find((m) => m.id === 9), undefined, 'another tab loading does not count');
+  chrome.tabs.onUpdated.fire(3, { status: 'complete' });
+  await tick();
+  assert.deepEqual(sock.sent.find((m) => m.id === 9), { id: 9, ok: true, result: 3 });
+  assert.equal(chrome.tabs.onUpdated.l.length, 0);
 });

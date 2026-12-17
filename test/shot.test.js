@@ -9,24 +9,42 @@ import { ALL_SITES_MSG, VISIBLE_MSG, OUTSIDE_MSG, clipBox, createVisibleShot, cr
 
 function rig({ all = true, active = true, state = 'normal', clock = { t: 1000 } } = {}) {
   const log = [];
+  const capFail = { on: false };
   const slept = [];
   const visible = createVisibleShot({
     permissions: { contains: async (q) => (log.push(['contains', q]), all) },
-    tabs: { get: async (id) => ({ id, active, windowId: 9 }), captureVisibleTab: async (w, o) => (log.push(['capture', w, o, clock.t]), 'data:image/jpeg;base64,QUJD') },
+    tabs: {
+      get: async (id) => ({ id, active, windowId: 9 }),
+      query: async (q) => (log.push(['query', q]), [{ id: 77 }]),
+      update: async (id, p) => void log.push(['update', id, p]),
+      captureVisibleTab: async (w, o) => (capFail.on ? Promise.reject(new Error('boom')) : (log.push(['capture', w, o, clock.t]), 'data:image/jpeg;base64,QUJD')),
+    },
     windows: { get: async () => ({ state }) },
     frame: async (id) => void log.push(['frame', id]),
     crop: async (url, box) => `crop:${JSON.stringify(box)}`,
     now: () => clock.t,
     sleep: async (ms) => { slept.push(ms); clock.t += ms; },
   });
-  return { visible, log, slept, clock };
+  return { visible, log, slept, clock, capFail };
 }
 
 test('needs all-sites access and a visible tab, with the exact messages', async () => {
   await assert.rejects(rig({ all: false }).visible(1), (e) => e.message === ALL_SITES_MSG);
-  await assert.rejects(rig({ active: false }).visible(1), (e) => e.message === VISIBLE_MSG);
   await assert.rejects(rig({ state: 'minimized' }).visible(1), (e) => e.message === VISIBLE_MSG);
-  assert.equal(VISIBLE_MSG, 'the tab must be visible in its window for a screenshot without the debugger');
+  assert.equal(VISIBLE_MSG, 'the window must not be minimized for a screenshot without the debugger');
+});
+
+test('a background tab is shown for the capture and the window\'s tab restored, even when the capture fails', async () => {
+  const r = rig({ active: false });
+  assert.equal(await r.visible(4), 'QUJD');
+  assert.deepEqual(r.log.filter((l) => ['update', 'capture'].includes(l[0])).map((l) => l.slice(0, 3)), [['update', 4, { active: true }], ['capture', 9, { format: 'jpeg', quality: 70 }], ['update', 77, { active: true }]]);
+  const f = rig({ active: false });
+  f.capFail.on = true;
+  await assert.rejects(f.visible(4), /boom/);
+  assert.deepEqual(f.log.filter((l) => l[0] === 'update').map((l) => l[1]), [4, 77]);
+  const a = rig();
+  await a.visible(4);
+  assert.ok(!a.log.some((l) => l[0] === 'update' || l[0] === 'query'));
 });
 
 test('captures the tab\'s window with the format; frame is awaited first; no clip returns the base64', async () => {

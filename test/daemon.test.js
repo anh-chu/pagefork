@@ -605,3 +605,31 @@ test('frame: a frame call carries the bridge deadline as budgetMs, other calls c
     assert.deepEqual([sent.frame.length, sent.frameId], [8192, 9], 'the 8192-character frame reached the extension');
   });
 });
+
+test('tab ownership: first change claims, others can read but not change, idle lease frees it, open_tab owns its new tab, no session is unchecked', async () => {
+  await withDaemon({ ownTtlMs: 300 }, async (d) => {
+    const ext = fakeExtension({
+      port: d.port,
+      handler: (cmd) => (cmd === 'list_tabs' ? [{ id: 5, url: 'https://a.com/', title: 'A' }, { id: 6, url: 'https://b.com/', title: 'B' }, { id: 9, url: 'https://c.com/', title: 'C' }] : cmd === 'open_tab' ? 9 : cmd === 'run_js' ? { value: 1 } : cmd === 'get_html' ? '<p>' : {}),
+    });
+    await ext.ready;
+    const as = (session) => (tool, args = {}) =>
+      fetch(`http://127.0.0.1:${d.rpcPort}/rpc`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool, args, session }) }).then((r) => r.json());
+    const [a, b] = [as('A'), as('B')];
+    assert.equal((await a('run_js', { tab: 5, code: '1' })).isError, false);
+    const denied = await b('run_js', { tab: 5, code: '1' });
+    assert.equal(denied.isError, true);
+    assert.match(denied.text, /^Tab 5 is in use by another session \(idle \d+s, freed after 0s idle\)\. .*open_tab without tab/);
+    assert.equal((await b('get_html', { tab: 5 })).isError, false, 'reads are open');
+    assert.equal((await b('run_js', { tab: 6, code: '1' })).isError, false, 'another tab is free');
+    assert.equal((await d.rpc('run_js', { tab: 5, code: '1' })).isError, false, 'no session: not checked');
+    const owners = (r) => Object.fromEntries(JSON.parse(r.text).map((t) => [t.id, t.owner]));
+    assert.deepEqual(owners(await b('list_tabs')), { 5: 'other session', 6: 'you', 9: undefined });
+    assert.deepEqual(owners(await d.rpc('list_tabs')), { 5: undefined, 6: undefined, 9: undefined });
+    await sleep(350);
+    assert.equal((await b('run_js', { tab: 5, code: '1' })).isError, false, 'idle lease expired');
+    assert.equal((await a('run_js', { tab: 5, code: '1' })).isError, true, 'now B owns it');
+    assert.equal((await a('open_tab', { url: 'https://c.com/' })).isError, false);
+    assert.match((await b('open_tab', { tab: 9, url: 'https://c.com/x' })).text, /in use by another session/);
+  });
+});
