@@ -42,7 +42,7 @@ test('lists exactly the R2 tools plus screenshot and sets; the server tells the 
     assert.match(client.getInstructions(), /data-pagefork-sets/);
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'detect_components', 'export_design_system', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'open_tab', 'reload_tab', 'remove_edit', 'run_js', 'screenshot', 'set_component', 'set_html', 'set_tokens', 'use_set', 'use_variant'],
+      ['add_css', 'clear_edits', 'delete_set', 'describe_set', 'detect_components', 'export_design_system', 'export_sets', 'get_html', 'import_sets', 'list_edits', 'list_sets', 'list_tabs', 'list_versions', 'open_tab', 'reload_tab', 'remove_edit', 'restore_version', 'run_js', 'screenshot', 'set_component', 'set_html', 'set_tokens', 'use_set', 'use_variant'],
     );
     const sc = tools.find((x) => x.name === 'set_component').inputSchema.properties;
     assert.deepEqual([sc.level.enum, sc.position.enum], [['restyle', 'reshape', 'replace'], ['before', 'after', 'prepend', 'append']]);

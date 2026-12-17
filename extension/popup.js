@@ -1,4 +1,4 @@
-import { describeEdit } from './lib/popup-view.js';
+import { describeEdit, describeVersion } from './lib/popup-view.js';
 import { downloadBundle } from './lib/download.js';
 import { originPattern } from './lib/access.js';
 import { icon } from './lib/icons.js';
@@ -74,8 +74,18 @@ function render(state) {
       ev.preventDefault();
       confirmTwice(del, 'Confirm delete', () => deleteSet(s.name));
     };
+    const history = el('button', { className: 'link', textContent: 'History' });
+    const past = el('ul', { className: 'history', hidden: true });
+    history.onclick = (ev) => {
+      ev.preventDefault();
+      past.hidden = !past.hidden;
+      if (past.hidden) return;
+      edits.open = true;
+      showHistory(s.name, past);
+    };
     const edits = el('details', {}, [
-      el('summary', {}, [el('span', { className: 'count', textContent: `${s.edits.length} edit${s.edits.length === 1 ? '' : 's'}` }), edit, exp, del]),
+      el('summary', {}, [el('span', { className: 'count', textContent: `${s.edits.length} edit${s.edits.length === 1 ? '' : 's'}` }), history, edit, exp, del]),
+      past,
       el('ul', {}, s.edits.map((e) => el('li', {}, [el('span', { className: 'kind', textContent: e.kind }), el('span', { textContent: describeEdit(e) })]))),
     ]);
     return el('div', { className: `set${s.enabled ? '' : ' off'}` }, [
@@ -84,6 +94,36 @@ function render(state) {
       edits,
     ]);
   }));
+}
+
+// A set's earlier versions, newest first; the newest is the set as it stands. Restoring takes two clicks, and
+// is itself saved as a version, so it can be undone from the same list.
+async function showHistory(name, list) {
+  try {
+    const versions = (await send({ type: 'versions', set: name })).reverse();
+    list.replaceChildren(
+      ...(versions.length < 2
+        ? [el('li', {}, [el('span', { textContent: 'No earlier versions' })])]
+        : versions.map((v, i) => {
+            const restore = el('button', { className: 'link', textContent: i === 0 ? 'Current' : 'Restore', disabled: i === 0 });
+            if (i) restore.onclick = () => confirmTwice(restore, 'Confirm', () => restoreVersion(name, v.v));
+            return el('li', {}, [el('span', { className: 'kind', textContent: `v${v.v}` }), el('span', { textContent: describeVersion(v) }), restore]);
+          })),
+    );
+  } catch (e) {
+    $('error').hidden = false;
+    $('error').textContent = e.message;
+  }
+}
+
+async function restoreVersion(name, v) {
+  try {
+    await send({ type: 'restoreVersion', set: name, v });
+  } catch (e) {
+    $('error').hidden = false;
+    $('error').textContent = e.message;
+  }
+  await refresh();
 }
 
 async function refresh() {

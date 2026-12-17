@@ -20,3 +20,8 @@ export function describeEdit(e) {
   return short(e.payload.code);
 }
 
+
+// One line per version: what changed and when.
+export function describeVersion(v) {
+  return `${v.label} · ${new Date(v.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
+}

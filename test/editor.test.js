@@ -47,6 +47,8 @@ async function open(t, saveError) {
         sendMessage: async (m) => {
           window.__sent.push(m);
           if (m.type === 'setEdits') return { ok: true, result: { edits, overview: '' } };
+          if (m.type === 'versions') return { ok: true, result: [{ v: 1, at: '2026-12-17T07:00:00Z', label: 'Added css edit', edits: 1 }, { v: 2, at: '2026-12-17T07:05:00Z', label: 'Saved in editor', edits: 2 }] };
+          if (m.type === 'restoreVersion') return { ok: true, result: { needReload: 0 } };
           if (m.type === 'saveSet') return err ? { ok: false, error: err } : { ok: true, result: { needReload: 0 } };
           return { ok: false, error: 'unexpected' };
         },
@@ -129,4 +131,15 @@ test('an 8193-character Frame is refused in the editor with the shared message a
   await page.click('#save');
   await page.waitForFunction(() => window.__sent.some((m) => m.type === 'saveSet'));
   assert.equal((await saves(page))[0].edits[1].frame.length, 8192);
+});
+
+test('history lists versions newest first; only older ones restore, and restoring reloads the set', { skip }, async (t) => {
+  const page = await open(t);
+  const rows = await page.locator('#versions li').allInnerTexts();
+  assert.match(rows[0], /v2 · Saved in editor · 2 edits[\s\S]*Current/);
+  assert.match(rows[1], /v1 · Added css edit · 1 edit\b/);
+  assert.equal(await page.locator('#versions li button').count(), 1);
+  await page.locator('#versions li button').click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Restored version 1'));
+  assert.deepEqual(await page.evaluate(() => window.__sent.filter((m) => m.type === 'restoreVersion')), [{ type: 'restoreVersion', set: 'S', v: 1 }]);
 });

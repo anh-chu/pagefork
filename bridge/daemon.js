@@ -225,6 +225,11 @@ export function createDaemon({
       const line = (d) => `${d.name}${d.name === d.from ? '' : ` (renamed from ${d.from})`}: ${Object.entries(d.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ')}`;
       return `Imported, switched on, applying from each page's next load:\n${done.map(line).join('\n')}`;
     },
+    list_versions: async (a) => json(await call('list_versions', { name: a.set })),
+    restore_version: async (a) => {
+      const r = await call('restore_version', { name: a.set, v: a.version });
+      return `Set "${a.set}" restored to version ${a.version}${r.needReload ? `; ${r.needReload} open tab(s) need a reload for html/js changes` : ''}`;
+    },
     list_sets: async (a) => {
       const tab = await target(a.tab);
       const sets = await call('list_sets', { tabId: tab.id, url: tab.url });

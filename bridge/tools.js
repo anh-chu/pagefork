@@ -130,6 +130,16 @@ export const TOOLS = [
     shape: { set: z.string().min(1).max(40), tab: tab.optional(), persist: persistNoop },
   },
   {
+    name: 'list_versions',
+    description: 'List a set\'s saved versions, newest last: every change to a set is recorded (the last 20 are kept) with a label, time and edit count.',
+    shape: { set: z.string().min(1).max(40), persist: persistNoop },
+  },
+  {
+    name: 'restore_version',
+    description: 'Put a set back as it was in a version from list_versions (its edits and overview). Open tabs follow now except html/js, which need a reload. The restore is saved as a new version, so it can be undone.',
+    shape: { set: z.string().min(1).max(40), version: z.number().int().min(1), persist: persistNoop },
+  },
+  {
     name: 'export_sets',
     description: 'Export sets (with their edits, notes and overviews) as a shareable JSON file on the bridge machine. The extension popup and settings page can export and import the same files.',
     shape: { sets: z.array(z.string().min(1).max(40)).min(1).describe('set names to put in the file'), persist: persistNoop },

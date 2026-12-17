@@ -1448,3 +1448,63 @@ test('design_set and active_tab: ordered component and tokens edits; errors for 
   await assert.rejects(c.commands.design_set({ set: 'zzz' }), /No set named "zzz"/);
   assert.deepEqual(await c.commands.active_tab(), { id: 1, url: TP });
 });
+
+test('versions: every change to a set records it; a no-op change records nothing; sets are independent', async () => {
+  const s = createEditStore(memStorage());
+  await add(s);
+  await s.add({ pattern: A, kind: 'css', payload: { css: 'y' }, set: 'other', note: 'n' });
+  await s.describe('default', 'About');
+  await s.describe('default', 'About');
+  await s.remove('e1');
+  assert.deepEqual((await s.versions('default')).map((v) => [v.v, v.label, v.edits.length]), [[1, 'Added css edit', 1], [2, 'Overview changed', 1]]);
+  assert.deepEqual((await s.versions('other')).map((v) => [v.v, v.label]), [[1, 'Added css edit: n']]);
+  assert.equal((await s.versions('nope')).length, 0);
+});
+
+test('versions: capped at 20, newest kept; deleting the set drops them; listings stay free of snapshots', async () => {
+  const st = memStorage();
+  const s = createEditStore(st);
+  for (let i = 0; i < 25; i++) await add(s);
+  const vs = await s.versions('default');
+  assert.deepEqual([vs.length, vs[0].v, vs.at(-1).v], [20, 6, 25]);
+  assert.ok(!JSON.stringify(await s.sets()).includes('versions'));
+  await s.deleteSet('default');
+  assert.equal((await s.versions('default')).length, 0);
+});
+
+test('restore_version (command) restores edits, overview and order, and is itself a version', async () => {
+  const { c, store } = rig();
+  const e1 = await store.add({ pattern: 'https://a.com/*', kind: 'css', payload: { css: 'one' }, note: 'one' });
+  await store.add({ pattern: 'https://a.com/*', kind: 'css', payload: { css: 'two' } });
+  await store.add({ pattern: 'https://a.com/*', kind: 'js', payload: { code: '1' }, frame: 'https://f.com/*' });
+  await store.add({ pattern: 'https://a.com/*', kind: 'component', payload: { name: 'card', level: 'restyle', match: { selector: '.c' }, css: 'x{}' } });
+  await store.add({ pattern: 'https://a.com/*', kind: 'tokens', payload: { tokens: { '--x': '1px' } } });
+  await store.describe('default', 'first');
+  const order = async () => (await store.matching('https://a.com/p', ['css', 'js', 'component', 'tokens'], { frames: true })).map((e) => [e.kind, e.payload.css ?? e.payload.code ?? e.payload.name ?? 'tokens']);
+  const v = (await c.commands.list_versions({ name: 'default' })).at(-1);
+  assert.deepEqual([v.edits, v.overview], [5, 'first']);
+  const want = await order();
+  await c.commands.remove_edit({ id: e1.id });
+  await store.describe('default', 'changed');
+  assert.notDeepEqual(await order(), want);
+  await c.commands.restore_version({ name: 'default', v: v.v });
+  assert.deepEqual(await order(), want);
+  assert.equal((await store.sets()).default.overview, 'first');
+  const last = (await c.commands.list_versions({ name: 'default' })).at(-1);
+  assert.equal(last.label, `Restored v${v.v}`);
+  await assert.rejects(c.commands.restore_version({ name: 'default', v: 99 }), /No version 99/);
+});
+
+test('a failing version write never loses the edit', async () => {
+  const st = memStorage();
+  const s = createEditStore({ ...st, set: async (o) => ('versions' in o ? Promise.reject(new Error('QUOTA')) : st.set(o)) });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await add(s);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal((await s.list()).length, 1);
+  assert.equal((await s.versions('default')).length, 0);
+});

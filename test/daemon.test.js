@@ -181,6 +181,7 @@ test('persist defaults pattern to origin+path of the target tab', async () => {
         if (cmd === 'export_sets') return { format: 'live-edit-bridge/sets', version: 1, exportedAt: '2026-12-02T00:00:00Z', sets: args.names.map((name) => ({ name, edits: [{}, {}] })) };
         if (cmd === 'import_sets') return [{ from: 'A', name: 'A (2)', kinds: { css: 1, html: 0, js: 2 }, sites: [] }];
         if (cmd === 'delete_set') return { removed: 3, reloaded: Boolean(args.tabId) };
+        if (cmd === 'restore_version') return { needReload: args.v === 2 ? 1 : 0 };
         if (cmd === 'list_sets') return [{ name: 'A', enabled: true, edits: [] }, { name: 'B', enabled: false, edits: [] }];
         return { editId: 'e1', pattern: args.pattern, set: args.set ?? 'default', matched: 3 };
       },
@@ -212,6 +213,8 @@ test('persist defaults pattern to origin+path of the target tab', async () => {
     assert.equal(JSON.parse(seen.at(-1)[1].text).sets[0].name, 'A', 'the file text goes to the extension as is');
     assert.equal((await d.rpc('import_sets', { path: '/nope.json' })).isError, true);
     assert.equal((await d.rpc('delete_set', { set: 'B' })).text, 'Deleted set "B" (3 edit(s))');
+    assert.equal((await d.rpc('restore_version', { set: 'B', version: 1 })).text, 'Set "B" restored to version 1');
+    assert.equal((await d.rpc('restore_version', { set: 'B', version: 2 })).text, 'Set "B" restored to version 2; 1 open tab(s) need a reload for html/js changes');
     assert.equal((await d.rpc('delete_set', { set: 'B', tab: 5 })).text, 'Deleted set "B" (3 edit(s)); reloaded https://a.com/p/q?x=1#h');
     const listed = JSON.parse((await d.rpc('list_sets', { tab: 5 })).text);
     assert.deepEqual([listed.url, listed.on, listed.sets.length], ['https://a.com/p/q?x=1#h', ['A'], 2]);

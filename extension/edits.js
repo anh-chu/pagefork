@@ -4,6 +4,7 @@ import { checkFramePattern, checkPayload, makeBundle, parseBundle, previewBundle
 export const DEFAULT_SET = 'default';
 import { KINDS } from './lib/bundle.js';
 export { KINDS };
+export const MAX_VERSIONS = 20;
 
 // `storage` is chrome.storage.local-like: get(key) -> Promise<{[key]: value}>, set(obj) -> Promise.
 // Edits belong to a named set (edits saved before sets existed count as DEFAULT_SET).
@@ -25,10 +26,37 @@ export function createEditStore(storage) {
     };
   };
   const enabled = (sets, name) => sets[name]?.enabled !== false;
+  // Versions: {[set]: [{v, at, label, overview?, edits}]}, newest last, kept apart from `sets` so listings stay small.
+  // Every change to a set records the set as it is afterwards; a change that leaves it as it was records nothing.
+  const strip = ({ id, seq, pattern, frame, kind, payload, note, createdAt }) => ({ id, seq, pattern, ...(frame && { frame }), kind, payload, ...(note && { note }), createdAt });
+  const record = async (edits, sets, names, label) => {
+    const { versions = {} } = await storage.get(['versions']);
+    const next = { ...versions };
+    for (const name of new Set(names)) {
+      const mine = edits.filter((e) => e.set === name).sort((a, b) => a.seq - b.seq).map(strip);
+      if (!mine.length) continue;
+      const list = next[name] ?? [];
+      const last = list.at(-1);
+      const overview = sets[name]?.overview;
+      if (last && last.overview === overview && JSON.stringify(last.edits) === JSON.stringify(mine)) continue;
+      next[name] = [...list, { v: (last?.v ?? 0) + 1, at: new Date().toISOString(), label, ...(overview && { overview }), edits: mine }].slice(-MAX_VERSIONS);
+    }
+    return next;
+  };
   const forUrl = (edits, url, kinds = KINDS) =>
     edits.filter((e) => kinds.includes(e.kind) && urlMatches(e.pattern, url)).sort((a, b) => a.seq - b.seq);
   // Frame edits (with a `frame` iframe pattern) never apply to the top document, so every top-frame consumer skips them.
   const topOnly = (list) => list.filter((e) => !e.frame);
+
+  // Edits are written first; the history write is best effort, so a full storage quota never loses an edit.
+  const commit = async (patch, versions) => {
+    await storage.set(patch);
+    try {
+      await storage.set({ versions: await versions() });
+    } catch (err) {
+      console.warn('pagefork: could not save set version', err?.message);
+    }
+  };
 
   return {
     list: () => load().then((s) => s.edits),
@@ -37,23 +65,30 @@ export function createEditStore(storage) {
       serial(async () => {
         const badFrame = frame && checkFramePattern(frame);
         if (badFrame) throw new Error(badFrame);
-        const { edits, seq } = await load();
+        const { edits, seq, sets } = await load();
         const edit = { id: `e${seq + 1}`, seq: seq + 1, pattern, ...(frame && { frame }), kind, payload, set, ...(note && { note }), createdAt: new Date().toISOString() };
-        await storage.set({ edits: [...edits, edit], seq: edit.seq });
+        const next = [...edits, edit];
+        await commit({ edits: next, seq: edit.seq}, () => record(next, sets, [set], `Added ${kind} edit${note ? `: ${note}` : ''}`));
         return edit;
       }),
     remove: (id) =>
       serial(async () => {
-        const { edits } = await load();
+        const { edits, sets } = await load();
         const gone = edits.find((e) => e.id === id);
-        if (gone) await storage.set({ edits: edits.filter((e) => e.id !== id) });
+        if (gone) {
+          const next = edits.filter((e) => e.id !== id);
+          await commit({ edits: next}, () => record(next, sets, [gone.set], `Removed ${gone.kind} edit ${gone.id}`));
+        }
         return gone ?? null;
       }),
     clear: (pattern) =>
       serial(async () => {
-        const { edits } = await load();
+        const { edits, sets } = await load();
         const gone = edits.filter((e) => patternCovers(pattern, e.pattern));
-        if (gone.length) await storage.set({ edits: edits.filter((e) => !gone.includes(e)) });
+        if (gone.length) {
+          const next = edits.filter((e) => !gone.includes(e));
+          await commit({ edits: next}, () => record(next, sets, gone.map((e) => e.set), `Cleared edits for ${pattern}`));
+        }
         return gone;
       }),
     // Edits that apply to a page: matching URL, kind, and an enabled set. Frame edits are left out unless
@@ -112,7 +147,8 @@ export function createEditStore(storage) {
             added.push({ id: `e${n}`, seq: n, pattern: e.pattern, ...(e.frame && { frame: e.frame }), kind: e.kind, payload: e.payload, set: name, ...(e.note && { note: e.note }), createdAt: new Date().toISOString() });
           }
         });
-        await storage.set({ edits: [...edits, ...added], seq: n, sets: nextSets });
+        const next = [...edits, ...added];
+        await commit({ edits: next, seq: n, sets: nextSets}, () => record(next, nextSets, added.map((e) => e.set), 'Imported'));
         return plan.map(({ from, name, kinds, sites }) => ({ from, name, kinds, sites }));
       }),
     // Deletes a set and all its edits; returns the removed edits and whether the set was on.
@@ -122,13 +158,15 @@ export function createEditStore(storage) {
         const gone = edits.filter((e) => e.set === name);
         if (!gone.length) throw new Error(`No set named "${name}"`);
         const { [name]: info, ...rest } = sets;
-        await storage.set({ edits: edits.filter((e) => e.set !== name), sets: rest });
+        const { versions = {} } = await storage.get(['versions']);
+        const { [name]: _v, ...keep } = versions;
+        await storage.set({ edits: edits.filter((e) => e.set !== name), sets: rest, versions: keep });
         return { gone, wasOn: info?.enabled !== false };
       }),
     // Replaces a set's edits and overview from the editor. Edits keep their id and seq when `id` names one of
     // the set's edits; others are added. `seen` lists the ids the editor loaded: edits saved into the set since
     // (say by the agent) are kept. Returns the replaced edits, their replacements, and whether the set is on.
-    saveSet: (name, { overview, edits: input, seen = [] }) =>
+    saveSet: (name, { overview, edits: input, seen = [], label = 'Saved in editor' }) =>
       serial(async () => {
         if (!input.length) throw new Error('A set needs at least one edit. Delete the set instead.');
         input.forEach((e, i) => {
@@ -151,7 +189,9 @@ export function createEditStore(storage) {
         });
         const { overview: _, ...info } = sets[name] ?? {};
         const nextInfo = { ...info, ...(overview?.trim() && { overview: overview.trim().slice(0, 1000) }) };
-        await storage.set({ edits: [...edits.filter((e) => !before.includes(e)), ...after], seq: n, sets: { ...sets, [name]: nextInfo } });
+        const nextEdits = [...edits.filter((e) => !before.includes(e)), ...after];
+        const nextSets = { ...sets, [name]: nextInfo };
+        await commit({ edits: nextEdits, seq: n, sets: nextSets}, () => record(nextEdits, nextSets, [name], label));
         return { before, after, on: enabled(sets, name) };
       }),
     // Switches the variant in use on every component edit of that name in the set: all of them, or none (and an error).
@@ -163,14 +203,21 @@ export function createEditStore(storage) {
         const lacking = target.find((e) => !Object.hasOwn(e.payload.variants ?? {}, variant));
         if (lacking) throw new Error(`Unknown variant "${variant}" for component "${name}" (variants: ${Object.keys(lacking.payload.variants ?? {}).join(', ') || 'none'})`);
         const after = target.map((e) => ({ ...e, payload: { ...e.payload, variant } }));
-        await storage.set({ edits: edits.map((e) => after.find((x) => x.id === e.id) ?? e) });
+        const next = edits.map((e) => after.find((x) => x.id === e.id) ?? e);
+        await commit({ edits: next}, () => record(next, sets, [set], `Variant "${variant}" for ${name}`));
         return { before: target, after, on: enabled(sets, set) };
       }),
     describe: (name, overview) =>
       serial(async () => {
-        const { sets } = await load();
-        await storage.set({ sets: { ...sets, [name]: { ...sets[name], overview } } });
+        const { edits, sets } = await load();
+        const nextSets = { ...sets, [name]: { ...sets[name], overview } };
+        await commit({ sets: nextSets}, () => record(edits, nextSets, [name], 'Overview changed'));
       }),
+    // A set's saved versions, newest last: {v, at, label, overview?, edits}.
+    versions: async (name) => {
+      const { versions = {} } = await storage.get(['versions']);
+      return versions[name] ?? [];
+    },
     // Switch sets for this URL. `name` switches one set; name null switches all of them: off pauses the ones
     // that are on, on brings back the paused ones (or every set, if none is paused).
     toggle: (url, name, on) =>

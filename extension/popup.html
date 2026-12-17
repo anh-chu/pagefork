@@ -24,6 +24,10 @@
   .set summary button.link { font-size: 12px; }
   .set ul { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
   .set li { display: flex; gap: 8px; min-width: 0; font-size: 12px; color: var(--fg-2); }
+  .set ul.history { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .set ul.history li { align-items: center; }
+  .set ul.history li > span:nth-child(2) { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .set ul.history button.link { font-size: 12px; }
   .set li > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .kind { flex: none; font: 600 10px/16px var(--mono); text-transform: uppercase; color: var(--fg-2); background: var(--bg-3); border-radius: 4px; padding: 0 5px; height: 16px; }
   .muted { color: var(--fg-3); }

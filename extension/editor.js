@@ -166,6 +166,35 @@ document.addEventListener('keydown', (ev) => {
 });
 addEventListener('beforeunload', (ev) => dirty && ev.preventDefault());
 
+const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+// Newest first. The newest version is the set as it stands, so only older ones can be restored.
+async function loadHistory() {
+  const list = (await send({ type: 'versions', set: name })).reverse();
+  $('history').hidden = list.length < 2;
+  $('versions').replaceChildren(
+    ...list.map((v, i) => {
+      const restore = el('button', { textContent: 'Restore' });
+      restore.onclick = async () => {
+        if (dirty && !confirm('Discard your unsaved changes and restore this version?')) return;
+        try {
+          const { needReload } = await send({ type: 'restoreVersion', set: name, v: v.v });
+          dirty = false;
+          await load();
+          status(needReload ? `Restored version ${v.v}. Reload the open page to see the html and js changes.` : `Restored version ${v.v}.`);
+        } catch (e) {
+          status(e.message, true);
+        }
+      };
+      return el('li', {}, [
+        el('span', { className: 'what', textContent: `v${v.v} · ${v.label} · ${v.edits} ${v.edits === 1 ? 'edit' : 'edits'}` }),
+        el('span', { className: 'when', textContent: when(v.at) }),
+        i === 0 ? el('span', { className: 'when', textContent: 'Current' }) : restore,
+      ]);
+    }),
+  );
+}
+
 async function load() {
   const { edits, overview } = await send({ type: 'setEdits', set: name });
   $('title').textContent = name;
@@ -174,6 +203,7 @@ async function load() {
   rows = edits.map(makeRow);
   seen = edits.map((e) => e.id);
   render();
+  await loadHistory().catch(() => void ($('history').hidden = true));
 }
 
 load().catch((e) => status(e.message, true));

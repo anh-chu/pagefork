@@ -30,11 +30,17 @@
   .bar div { max-width: 780px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
   #status { color: var(--fg-2); font-size: 13px; }
   #status.error { color: var(--danger); }
+  #history h2 { font-size: 14px; font-weight: 650; margin: 40px 0 8px; }
+  #history ul { list-style: none; margin: 0; padding: 0; }
+  #history li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  #history .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #history .when { color: var(--fg-2); font-size: 12px; }
 </style>
 <h1 id="title"></h1>
 <label for="overview">Overview</label>
 <textarea id="overview" rows="2"></textarea>
 <div id="edits"></div>
 <div class="add"><button data-kind="css">Add CSS</button><button data-kind="js">Add JavaScript</button><button data-kind="html">Add HTML</button></div>
+<section id="history" hidden><h2>History</h2><ul id="versions"></ul></section>
 <div class="bar"><div><button id="save" class="primary">Save</button><span id="status"></span></div></div>
 <script type="module" src="editor.js"></script>

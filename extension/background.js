@@ -177,6 +177,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     previewImport: () => store.previewImport(msg.text),
     import: () => commands.import_sets({ text: msg.text }),
     setEdits: async () => ({ edits: (await store.list()).filter((e) => e.set === msg.set).sort((a, b) => a.seq - b.seq), overview: (await store.sets())[msg.set]?.overview }),
+    versions: () => commands.list_versions({ name: msg.set }),
+    restoreVersion: () => commands.restore_version({ name: msg.set, v: msg.v }),
     saveSet: () => commands.save_set({ name: msg.set, overview: msg.overview, edits: msg.edits, seen: msg.seen }),
     // side panel
     inventory: () => panel.inventory(msg.tabId, msg.url, msg.fingerprints ?? []),

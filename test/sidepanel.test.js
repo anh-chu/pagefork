@@ -266,7 +266,7 @@ test('panel R6: rows, the detail view and the coverage block carry no accent bor
 });
 
 // ---- popup: Open side panel
-async function popup(t, { url, sets = [] }) {
+async function popup(t, { url, sets = [], versions = [] }) {
   const page = await browser.newPage({ viewport: { width: 320, height: 500 } });
   t.after(() => page.close());
   await page.route('http://panel.test/**', (r) => {
@@ -276,13 +276,14 @@ async function popup(t, { url, sets = [] }) {
   await page.addInitScript((c) => {
     const ev = () => ({ addListener() {}, fire() {} });
     window.__opens = [];
+    window.__sent = [];
     window.chrome = {
       tabs: { query: async () => [{ id: 1, url: c.url, windowId: 7 }], create() {} },
-      runtime: { sendMessage: async () => ({ ok: true, result: { url: c.url, sets: c.sets, live: 0, access: c.sets.length > 0, connected: false } }), getURL: (x) => x, openOptionsPage() {} },
+      runtime: { sendMessage: async (m) => (window.__sent.push(m), { ok: true, result: m.type === 'versions' ? c.versions : m.type === 'restoreVersion' ? { needReload: 0 } : { url: c.url, sets: c.sets, live: 0, access: c.sets.length > 0, connected: false } }), getURL: (x) => x, openOptionsPage() {} },
       permissions: { onAdded: ev(), onRemoved: ev(), request: async () => true },
       sidePanel: { open: (o) => (window.__opens.push(o), new Promise(() => {})) },
     };
-  }, { url, sets });
+  }, { url, sets, versions });
   await page.goto('http://panel.test/popup.html');
   await page.waitForTimeout(250);
   return page;
@@ -359,4 +360,28 @@ test('panel re-review 1: a same-tab navigation while the scan result is being ca
   await p.page.evaluate(() => window.__releaseWrite());
   await p.settle();
   assert.equal(await p.page.locator('.item:has-text("Slow")').count(), 0);
+});
+
+test('popup: a set\'s History lists its versions newest first; Restore takes two clicks and sends restoreVersion for that set', { skip }, async (t) => {
+  const sets = [{ name: 'a', enabled: true, edits: [{ id: 'e', kind: 'css', payload: { css: 'x' } }] }];
+  const versions = [{ v: 1, at: '2026-12-17T07:00:00Z', label: 'Added css edit', edits: 1 }, { v: 2, at: '2026-12-17T07:05:00Z', label: 'Saved in editor', edits: 2 }];
+  const page = await popup(t, { url: 'https://a.com/', sets, versions });
+  assert.equal(await page.locator('.history').isVisible(), false);
+  await page.locator('.set summary button', { hasText: 'History' }).click();
+  const rows = await page.locator('.history li').allInnerTexts();
+  assert.match(rows[0], /v2[\s\S]*Saved in editor[\s\S]*Current/i);
+  assert.match(rows[1], /v1[\s\S]*Added css edit[\s\S]*Restore/i);
+  assert.equal(await page.locator('.history li button:disabled').count(), 1);
+  await page.locator('.history li').nth(1).locator('button').click();
+  assert.equal((await page.evaluate(() => window.__sent)).filter((m) => m.type === 'restoreVersion').length, 0, 'first click only arms');
+  await page.locator('.history li').nth(1).locator('button').click();
+  await page.waitForTimeout(200);
+  assert.deepEqual((await page.evaluate(() => window.__sent)).filter((m) => m.type === 'restoreVersion').map(({ set, v }) => [set, v]), [['a', 1]]);
+});
+
+test('popup: History of a set with one version says there is nothing earlier', { skip }, async (t) => {
+  const sets = [{ name: 'a', enabled: true, edits: [{ id: 'e', kind: 'css', payload: { css: 'x' } }] }];
+  const page = await popup(t, { url: 'https://a.com/', sets, versions: [{ v: 1, at: '2026-12-17T07:00:00Z', label: 'Added css edit', edits: 1 }] });
+  await page.locator('.set summary button', { hasText: 'History' }).click();
+  assert.match(await page.locator('.history').innerText(), /No earlier versions/);
 });

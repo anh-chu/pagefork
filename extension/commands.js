@@ -478,8 +478,8 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
     },
     // From the set editor. Old css leaves open tabs; if the set is on, new css goes in at once. Changed html/js
     // shows from the next load: the result counts the open tabs that need a reload, none are reloaded here.
-    save_set: async ({ name, overview, edits, seen }) => {
-      const { before, after, on } = await store.saveSet(name, { overview, edits, seen });
+    save_set: async ({ name, overview, edits, seen, label }) => {
+      const { before, after, on } = await store.saveSet(name, { overview, edits, seen, label });
       const key = (e) => JSON.stringify([e.pattern, e.kind, e.payload, e.frame]);
       const gone = before.filter((e) => !after.some((x) => key(x) === key(e)));
       const added = after.filter((e) => !before.some((x) => key(x) === key(e)));
@@ -509,6 +509,16 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
         await marks.refresh(id, url).catch((err) => warn('badge', err.message));
       }
       return { needReload: stale.size };
+    },
+    list_versions: async ({ name }) => (await store.versions(name)).map(({ edits, ...v }) => ({ ...v, edits: edits.length })),
+    // Puts a set back as it was: through save_set, so open tabs follow and the restore is itself a new version.
+    restore_version: async ({ name, v }) => {
+      const ver = (await store.versions(name)).find((x) => x.v === v);
+      if (!ver) throw new Error(`No version ${v} of set "${name}"`);
+      const seen = (await store.list()).filter((e) => e.set === name).map((e) => e.id);
+      // Ids dropped: saveSet gives fresh seqs in order, so the cascade and run order match the version.
+      const edits = ver.edits.map(({ id, ...e }) => e);
+      return commands.save_set({ name, overview: ver.overview, edits, seen, label: `Restored v${v}` });
     },
     remove_edit: async ({ id }) => {
       const e = await store.remove(id);
