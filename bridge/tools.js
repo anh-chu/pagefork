@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { FRAME_PATTERN_ERROR, MAX_FRAME_PATTERN } from '../extension/lib/bundle.js';
 
 const tab = z.union([z.number().int(), z.string().min(1)]).describe('tabId, or URL substring / glob (* wildcard); must match exactly one tab');
 const persist = z.boolean().default(false).describe('also store the edit and reapply it on every matching navigation');
 const persistNoop = z.boolean().default(false).describe('accepted for uniformity; has no effect on this tool');
 const pattern = z.string().min(1).optional().describe('URL glob for a persisted edit (* wildcard, e.g. https://*.example.com/* for every subdomain); default is the tab origin + path');
 const set = z.string().min(1).max(40).optional().describe('named set for a persisted edit (default "default"); saving into a set switches it on');
-const frame = z.string().min(1).max(8192).optional().describe('URL glob (* wildcard) of one iframe in the tab, cross-origin or not; default is the page itself. Needs exactly one matching iframe. A persisted edit with frame applies to every iframe matching it on pages matching pattern; cross-origin iframes need Pagefork on all sites');
+const frame = z.string().min(1, FRAME_PATTERN_ERROR).max(MAX_FRAME_PATTERN, FRAME_PATTERN_ERROR).optional().describe('URL glob (* wildcard) of one iframe in the tab, cross-origin or not; default is the page itself. Needs exactly one matching iframe. A persisted edit with frame applies to every iframe matching it on pages matching pattern; cross-origin iframes need Pagefork on all sites');
 const componentFields = z.strictObject({
   css: z.string().min(1).max(200000).optional(),
   template: z.string().min(1).max(200000).optional(),

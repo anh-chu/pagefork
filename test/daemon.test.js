@@ -574,3 +574,34 @@ test('frame: zero and several matches are errors that say so; an old extension i
     assert.equal((await d.rpc('run_js', { tab: 5, code: '1' })).isError, false, 'the old extension still serves calls without frame');
   });
 });
+
+test('frame: a frame call carries the bridge deadline as budgetMs, other calls carry none (R4); a 8192-character frame is accepted, 8193 is rejected with a clear message', async () => {
+  await withDaemon({ timeoutMs: 7000 }, async (d) => {
+    const seen = [];
+    await frameExt(d, seen).ready;
+    await d.rpc('run_js', { tab: 5, code: '1' });
+    await d.rpc('add_css', { tab: 5, css: 'a{}', persist: true });
+    for (const [cmd, args] of seen) assert.ok(!('budgetMs' in args), `${cmd} without frame carries no budget`);
+    seen.length = 0;
+    await d.rpc('run_js', { tab: 5, code: '1', frame: 'https://pay.test/*' });
+    assert.ok(!('budgetMs' in seen[0][1]), 'the frames lookup carries none');
+    assert.equal(seen[1][1].budgetMs, 7000);
+    const edge = `https://pay.test/${'x'.repeat(8192 - 17)}`;
+    assert.equal(edge.length, 8192);
+    seen.length = 0;
+    const tooLong = await d.rpc('run_js', { tab: 5, code: '1', frame: edge + 'x' });
+    assert.equal(tooLong.isError, true);
+    assert.match(tooLong.text, /The frame pattern must be 1-8192 characters/);
+    assert.equal(seen.length, 0, 'nothing reached the extension');
+    seen.length = 0;
+    FRAMES.push({ frameId: 9, url: edge, documentId: 'D9' });
+    try {
+      const ok = await d.rpc('add_css', { tab: 5, css: 'a{}', frame: edge, persist: true });
+      assert.equal(ok.isError, false, ok.text);
+    } finally {
+      FRAMES.pop();
+    }
+    const [, sent] = seen.find(([c]) => c === 'add_css');
+    assert.deepEqual([sent.frame.length, sent.frameId], [8192, 9], 'the 8192-character frame reached the extension');
+  });
+});

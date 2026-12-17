@@ -69,8 +69,8 @@ test('bundle: parseBundle accepts versions 1 and 2, rejects 3 and an empty or 81
   assert.ok(parseBundle(file(1)));
   assert.ok(parseBundle(file(2, FR)));
   assert.throws(() => parseBundle(file(3)), /Unsupported file version 3/);
-  assert.throws(() => parseBundle(file(2, '')), /invalid frame pattern/);
-  assert.throws(() => parseBundle(file(2, 'x'.repeat(8193))), /invalid frame pattern/);
+  assert.throws(() => parseBundle(file(2, '')), /frame pattern must be 1-8192 characters/);
+  assert.throws(() => parseBundle(file(2, 'x'.repeat(8193))), /frame pattern must be 1-8192 characters/);
   assert.ok(parseBundle(file(2, 'x'.repeat(8192))));
   assert.equal(makeBundle([{ name: 'n' }], []).version, 1);
 });
@@ -84,10 +84,12 @@ function rig(seed) {
   const blocked = [];
   const cdp = [];
   let failWith = null;
+  let hang = null;
   let gate = null;
   const send = async (method, params) => {
     cdp.push([method, params]);
     if (failWith) throw new Error(failWith);
+    if (hang && params?.expression?.includes(hang)) return new Promise(() => {});
     return { result: { type: 'number', value: 1 } };
   };
   const c = createCommands({
@@ -110,9 +112,10 @@ function rig(seed) {
     },
     warn: (...a) => log.push(['warn', ...a]),
   });
-  return { store, c, log, cdp, send, failWith: (m) => (failWith = m), hold: () => { let go; gate = new Promise((r) => (go = r)); return () => go(); }, setFrames: (f) => (frameList = f), setDoc: (frameId, d) => (docNow[frameId] = d), block: (p) => blocked.push(p) };
+  return { store, c, log, cdp, send, failWith: (m) => (failWith = m), hangOn: (expr) => (hang = expr), hold: () => { let go; gate = new Promise((r) => (go = r)); return () => go(); }, setFrames: (f) => (frameList = f), setDoc: (frameId, d) => (docNow[frameId] = d), block: (p) => blocked.push(p) };
 }
 const F5 = { frameId: 5, documentId: 'D5', frameUrl: 'https://pay.test/card' };
+const B5 = { ...F5, budgetMs: 10000 }; // what the bridge adds to a frame call: its deadline, relative
 
 test('add_css with a frame inserts into that document only; without frame args css.insert gets exactly two arguments', async () => {
   const { c, log } = rig();
@@ -331,19 +334,86 @@ test('frame calls queue per tab: another tab is not held up by a stuck one', asy
   await Promise.allSettled([a, b]);
 });
 
-test('a frame call that waited past the bridge deadline in its tab queue is not started', async (t) => {
+test('a frame call that waited past the bridge deadline in its tab queue is not started (default 15s deadline: 8s + 8s)', async (t) => {
+  const r = rig();
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const release = r.hold();
+  const first = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 }); // a replay-style call with no budget: it holds the queue
+  await flush();
+  const second = r.c.commands.run_js({ tabId: 1, code: 'mutate()', ...F5, budgetMs: 15000 });
+  await flush();
+  t.mock.timers.tick(8000); // the first call takes 8s to get its frame session ...
+  t.mock.timers.tick(8000); // ... and 8s more: the second has queued for 16s, the bridge reported a timeout at 15s
+  release();
+  await first;
+  await assert.rejects(second, /was not started/);
+  assert.ok(!r.cdp.some(([, p]) => p?.expression === 'mutate()'), 'the late call never ran');
+});
+
+test('a queued call whose budget is spent is not started (300ms bridge deadline)', async (t) => {
   const r = rig();
   t.mock.timers.enable({ apis: ['Date'], now: 0 });
   const release = r.hold();
   const first = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 });
   await flush();
-  const second = r.c.commands.run_js({ tabId: 1, code: 'mutate()', ...F5 });
+  const second = r.c.commands.run_js({ tabId: 1, code: 'mutate()', ...F5, budgetMs: 300 });
   await flush();
-  t.mock.timers.tick(11000);
+  t.mock.timers.tick(450);
   release();
   await first;
   await assert.rejects(second, /was not started/);
-  assert.ok(!r.cdp.some(([, p]) => p?.expression === 'mutate()'), 'the late call never ran');
+  assert.ok(!r.cdp.some(([, p]) => p?.expression === 'mutate()'));
+});
+
+test('a call that attaches slowly and finds its budget spent before the page code would start is not started (300ms deadline, 450ms attach)', async (t) => {
+  const r = rig();
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const release = r.hold();
+  const only = r.c.commands.run_js({ tabId: 1, code: 'mutate()', ...F5, budgetMs: 300 }); // alone in the queue
+  await flush();
+  t.mock.timers.tick(450);
+  release();
+  await assert.rejects(only, /was not started/);
+  assert.ok(!r.cdp.some(([, p]) => p?.expression?.includes('mutate()')), 'the page code never ran');
+});
+
+test('a call that starts with 6s of a 15s budget left runs with a script timeout of what is left minus the margin, and terminates there', async (t) => {
+  const r = rig();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const tick = async () => { for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res)); };
+  const release = r.hold();
+  const first = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 });
+  await tick();
+  r.hangOn('slow()');
+  const second = r.c.commands.run_js({ tabId: 1, code: 'slow()', ...F5, budgetMs: 15000 });
+  await tick();
+  t.mock.timers.tick(9000);
+  release();
+  await first;
+  await tick();
+  const terminated = () => r.cdp.some(([m]) => m === 'Runtime.terminateExecution');
+  assert.ok(r.cdp.some(([, p]) => p?.expression?.includes('slow()')), 'it started with 6s left');
+  t.mock.timers.tick(5899);
+  assert.ok(!terminated());
+  const failed = assert.rejects(second, /Script still running after 5900ms/);
+  t.mock.timers.tick(1);
+  await failed;
+  assert.ok(terminated());
+});
+
+test('a frame call without a budget (replay, old bridge) waits as long as it takes and keeps the default script timeout', async (t) => {
+  const r = rig();
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const release = r.hold();
+  const first = r.c.commands.run_js({ tabId: 1, code: '1', ...F5 });
+  await flush();
+  const second = r.c.commands.run_js({ tabId: 1, code: 'late()', ...F5 });
+  await flush();
+  t.mock.timers.tick(60000);
+  release();
+  await first;
+  await second;
+  assert.ok(r.cdp.some(([, p]) => p?.expression === 'late()'));
 });
 
 test('a long frame pattern the bridge accepts saves, exports and imports back', async () => {
@@ -354,4 +424,41 @@ test('a long frame pattern the bridge accepts saves, exports and imports back', 
   const t = createEditStore(memStorage());
   await t.importSets(JSON.stringify(await s.exportSets(['long'])));
   assert.equal((await t.list())[0].frame, long);
+});
+
+// ---- frame pattern cap: one limit on every path
+const EDGE = `https://pay.test/${'x'.repeat(8192 - 17)}`;
+const OVER = EDGE + 'x';
+
+test('an 8192-character frame pattern is stored, saved through a set, exported and imported back; 8193 is refused everywhere and nothing is stored', async () => {
+  assert.equal(EDGE.length, 8192);
+  const s = createEditStore(memStorage());
+  await s.add(frameEdit('css', { frame: EDGE, set: 'a' }));
+  await s.saveSet('b', { edits: [{ kind: 'css', pattern: TOPG, frame: ` ${EDGE} `, payload: { css: 'f{}' } }] });
+  const file = JSON.stringify(await s.exportSets(['a', 'b']));
+  const t = createEditStore(memStorage());
+  await t.importSets(file);
+  assert.deepEqual((await t.list()).map((e) => e.frame), [EDGE, EDGE]);
+
+  const u = createEditStore(memStorage());
+  await assert.rejects(u.add(frameEdit('css', { frame: OVER })), /frame pattern must be 1-8192 characters/);
+  await assert.rejects(u.saveSet('c', { edits: [{ kind: 'css', pattern: TOPG, frame: OVER, payload: { css: 'f{}' } }] }), /Edit 1: The frame pattern must be 1-8192 characters/);
+  const bad = JSON.parse(file);
+  bad.sets[0].edits[0].frame = OVER;
+  await assert.rejects(u.importSets(JSON.stringify(bad)), /frame pattern must be 1-8192 characters/);
+  assert.throws(() => parseBundle(bad), /frame pattern must be 1-8192 characters/);
+  assert.deepEqual(await u.list(), [], 'nothing was stored');
+});
+
+test('commands: save_set and a persisted run_js refuse an 8193-character frame and store nothing; no-frame edits are unaffected', async () => {
+  const r = rig();
+  await assert.rejects(r.c.commands.save_set({ name: 's', edits: [{ kind: 'css', pattern: TOPG, frame: OVER, payload: { css: 'f{}' } }], seen: [] }), /frame pattern must be 1-8192 characters/);
+  await assert.rejects(r.c.commands.run_js({ tabId: 1, code: 'x', ...F5, persist: true, pattern: TOPG, url: TOP, frame: OVER }), /frame pattern must be 1-8192 characters/);
+  assert.deepEqual(await r.store.list(), []);
+  r.setFrames([{ frameId: 0, url: TOP, documentId: 'D0' }, { frameId: 5, url: EDGE, documentId: 'D5' }]);
+  await r.c.commands.run_js({ tabId: 1, code: 'x', ...F5, frameUrl: EDGE, persist: true, pattern: TOPG, url: TOP, frame: EDGE });
+  assert.equal((await r.store.list())[0].frame.length, 8192, 'the bridge-accepted 8192-character frame is stored');
+  await r.store.clear(TOPG);
+  await r.c.commands.save_set({ name: 's', edits: [{ kind: 'css', pattern: TOPG, payload: { css: 'a{}' } }], seen: [] });
+  assert.deepEqual((await r.store.list()).map((e) => 'frame' in e), [false]);
 });

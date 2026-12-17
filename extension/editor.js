@@ -1,4 +1,5 @@
 // Edit a set by hand: each edit's pages pattern (a URL glob, * matches anything), note and code.
+import { checkFramePattern } from './lib/bundle.js';
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, children = []) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -120,7 +121,10 @@ function collect() {
   return rows.map(({ id, kind, orig, fields: f }, i) => {
     const code = f.code.value;
     const payload = kind === 'tokens' ? { tokens: parseTokens(code, i) } : kind === 'component' ? componentPayload(orig, f, code) : kind === 'css' ? { css: code } : kind === 'js' ? { code } : { selector: f.selector.value.trim(), html: code, mode: f.mode.value };
-    return { ...(id && { id }), kind, pattern: f.pattern.value, ...(f.frame.value.trim() && { frame: f.frame.value.trim() }), note: f.note.value, payload };
+    const frame = f.frame.value.trim();
+    const badFrame = frame && checkFramePattern(frame);
+    if (badFrame) throw new Error(`Edit ${i + 1}: ${badFrame}`);
+    return { ...(id && { id }), kind, pattern: f.pattern.value, ...(frame && { frame }), note: f.note.value, payload };
   });
 }
 

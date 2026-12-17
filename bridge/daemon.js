@@ -77,7 +77,9 @@ export function createDaemon({
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for extension on ${cmd}`));
       }, timeoutMs);
       pending.set(id, { resolve, reject, timer, ws });
-      ws.send(JSON.stringify({ id, cmd, args }));
+      // A call aimed at an iframe can wait in the extension's per-tab queue: it is told how much of this deadline is left
+      // (relative, so clock skew does not matter) and does not start once that is spent. No frame, no extra field.
+      ws.send(JSON.stringify({ id, cmd, args: args.frameId === undefined ? args : { ...args, budgetMs: timeoutMs } }));
     });
   }
 

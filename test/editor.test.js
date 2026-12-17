@@ -116,3 +116,17 @@ test('an edit with a frame shows it in the Frame field and Save returns it; an e
   const [m] = await saves(page);
   assert.deepEqual(m.edits.map((x) => [x.id, 'frame' in x ? x.frame : '(none)']), [['f1', 'https://pay.test/*'], ['f2', '(none)'], ['f3', '(none)']]);
 });
+
+test('an 8193-character Frame is refused in the editor with the shared message and sends no saveSet; 8192 is sent', { skip }, async (t) => {
+  const page = await open(t);
+  const frame = page.locator('.edit').nth(1).locator('input[placeholder*="iframe"]');
+  await frame.fill(`https://pay.test/${'x'.repeat(8192 - 17 + 1)}`);
+  await page.click('#save');
+  await page.waitForFunction(() => document.getElementById('status').classList.contains('error'));
+  assert.equal(await page.locator('#status').textContent(), 'Edit 2: The frame pattern must be 1-8192 characters');
+  assert.equal((await saves(page)).length, 0);
+  await frame.fill(`https://pay.test/${'x'.repeat(8192 - 17)}`);
+  await page.click('#save');
+  await page.waitForFunction(() => window.__sent.some((m) => m.type === 'saveSet'));
+  assert.equal((await saves(page))[0].edits[1].frame.length, 8192);
+});

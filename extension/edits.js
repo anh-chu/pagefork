@@ -1,5 +1,5 @@
 import { urlMatches, patternCovers } from './lib/match.js';
-import { checkPayload, makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
+import { checkFramePattern, checkPayload, makeBundle, parseBundle, previewBundle } from './lib/bundle.js';
 
 export const DEFAULT_SET = 'default';
 import { KINDS } from './lib/bundle.js';
@@ -35,6 +35,8 @@ export function createEditStore(storage) {
     sets: () => load().then((s) => s.sets),
     add: ({ pattern, kind, payload, set = DEFAULT_SET, note, frame }) =>
       serial(async () => {
+        const badFrame = frame && checkFramePattern(frame);
+        if (badFrame) throw new Error(badFrame);
         const { edits, seq } = await load();
         const edit = { id: `e${seq + 1}`, seq: seq + 1, pattern, ...(frame && { frame }), kind, payload, set, ...(note && { note }), createdAt: new Date().toISOString() };
         await storage.set({ edits: [...edits, edit], seq: edit.seq });
@@ -136,6 +138,8 @@ export function createEditStore(storage) {
               ? 'pages pattern is empty'
               : checkPayload(e.kind, e.payload);
           if (bad) throw new Error(`Edit ${i + 1}: ${bad}`);
+          const badFrame = e.frame?.trim() && checkFramePattern(e.frame.trim());
+          if (badFrame) throw new Error(`Edit ${i + 1}: ${badFrame}`);
         });
         const { edits, seq, sets } = await load();
         const before = edits.filter((e) => e.set === name && seen.includes(e.id));

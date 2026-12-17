@@ -1,4 +1,4 @@
-import { clipShot, getHtml, runJs, screenshot, setHtml, FRAME_GONE_MSG } from './cdp.js';
+import { clipShot, getHtml, runJs, screenshot, setHtml, FRAME_GONE_MSG, RUN_JS_TIMEOUT_MS } from './cdp.js';
 import { framesFor } from './lib/frames.js';
 
 import { DEFAULT_SET, KINDS } from './edits.js';
@@ -74,14 +74,22 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   const GONE = /No document with id|No frame with id|Execution context was destroyed|Cannot find context with specified id|No session with given id|Frame with ID \d+ was removed|Inspected target navigated or closed/i;
   const navigatedErr = (f) => new Error(`Frame ${f.url} navigated during the call; the result was discarded`);
   // One frame call at a time per tab: the auto-attach switch-off/on that finds child sessions must not detach sessions
-  // another call on the same tab is still using. Other tabs are not held up. A bridge call waits at most QUEUE_WAIT_MS
-  // for its turn: past that the bridge has reported a timeout, so running it then would mutate a page after the failure.
-  const QUEUE_WAIT_MS = 10000;
+  // another call on the same tab is still using. Other tabs are not held up. A bridge call carries the time budget the
+  // bridge has left (budgetMs, relative; the bridge reports a timeout when it is spent), counted from its arrival here. At its
+  // turn a call with nothing left is not started (running it would mutate a page after the reported failure), and one with
+  // some left runs with its script timeout capped to it. Replay calls carry no budget and wait as long as it takes.
+  const BUDGET_MARGIN_MS = 100;
   const frameTurns = new Map(); // tabId -> tail of that tab's queue
-  const inFrame = (tabId, f, fn, { maxWaitMs } = {}) => {
-    const queuedAt = Date.now();
+  const inFrame = (tabId, f, fn, { budgetMs, receivedAt = Date.now() } = {}) => {
     const run = (frameTurns.get(tabId) ?? Promise.resolve()).then(async () => {
-      if (maxWaitMs !== undefined && Date.now() - queuedAt > maxWaitMs) throw new Error('Another call on this tab\'s frames is still running; the call was not started. Try again');
+      // Checked at the head of the queue and again just before the page code starts (marking and attaching can be slow too).
+      const left = () => {
+        if (budgetMs === undefined) return undefined;
+        const ms = budgetMs - (Date.now() - receivedAt) - BUDGET_MARGIN_MS;
+        if (ms <= 0) throw new Error('The bridge\'s deadline for this call has passed; the call was not started. Try again');
+        return ms;
+      };
+      left();
       const token = `pf${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
       let ctx;
       let marked = false;
@@ -89,7 +97,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
         await frames.mark(tabId, f.documentId, token);
         marked = true;
         ctx = await sessions.frame(tabId, token);
-        const result = await fn(ctx.send, ctx.contextId);
+        const result = await fn(ctx.send, ctx.contextId, { timeoutMs: left() });
         const now = await frames.get(tabId, f.frameId);
         if (!now || now.documentId !== f.documentId) throw navigatedErr(f);
         return result;
@@ -117,10 +125,11 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
   };
   const frameOf = (a) => ({ frameId: a.frameId, documentId: a.documentId, url: a.frameUrl });
   const withFrame = async (a, fn) => {
+    const receivedAt = Date.now();
     await needAccess(a.tabId);
     if (!(await access.has(a.frameUrl))) throw new Error(noFrameAccess(a.frameUrl));
     await tabs.wake(a.tabId);
-    return inFrame(a.tabId, frameOf(a), fn, { maxWaitMs: QUEUE_WAIT_MS });
+    return inFrame(a.tabId, frameOf(a), fn, { budgetMs: a.budgetMs, receivedAt });
   };
   // css of frame edits into (insert) or out of (remove) every iframe of the tab they cover.
   const frameCss = async (tabId, edits, op) => {
@@ -286,7 +295,7 @@ export function createCommands({ store, tabs, css, runtime, sessions, visible, m
       return { data: await screenshot(send, { fullPage }), method: 'debugger' };
     },
     run_js: async (a) => {
-      const r = a.frameId === undefined ? await withSend(a.tabId, (send) => runJs(send, a.code)) : await withFrame(a, (send, contextId) => runJs(send, a.code, { contextId }));
+      const r = a.frameId === undefined ? await withSend(a.tabId, (send) => runJs(send, a.code)) : await withFrame(a, (send, contextId, { timeoutMs }) => runJs(send, a.code, { contextId, ...(timeoutMs !== undefined && { timeoutMs: Math.min(timeoutMs, RUN_JS_TIMEOUT_MS) }) }));
       return { ...r, ...(await remember(a, 'js', { code: a.code })) };
     },
     set_html: async (a) => {
