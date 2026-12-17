@@ -1,5 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +41,7 @@ export function createDaemon({
   pingMs = 20000,
   helloMs = HELLO_TIMEOUT_MS,
   htmlLimit = 100000,
+  ownTtlMs = 300000, // a session keeps a tab it changed this long after its last change
   captureMs = 15000, // one component's capture
   captureBudgetMs = 120000, // all of an export's captures
   shotDir = path.join(os.homedir(), '.pagefork', 'shots'),
@@ -81,6 +83,30 @@ export function createDaemon({
   }
 
   const target = async (arg) => resolveTab(arg, await call('list_tabs'));
+  // Tab ownership: the first session to change a tab owns it until it has been idle ownTtlMs; others can read it but not
+  // change it. Calls without a session (the CLI, tests) are not checked. Check and claim run with no await between them.
+  const sessionOf = new AsyncLocalStorage();
+  const owners = new Map(); // tabId -> { session, at }
+  const ownerOf = (id) => {
+    const o = owners.get(id);
+    if (o && Date.now() - o.at >= ownTtlMs) owners.delete(id);
+    return owners.get(id);
+  };
+  const claim = (id) => {
+    const session = sessionOf.getStore();
+    if (session) owners.set(id, { session, at: Date.now() });
+  };
+  const own = async (arg) => {
+    const tab = await target(arg);
+    const session = sessionOf.getStore();
+    const other = ownerOf(tab.id);
+    if (session && other && other.session !== session) {
+      const idle = Math.round((Date.now() - other.at) / 1000);
+      throw new Error(`Tab ${tab.id} is in use by another session (idle ${idle}s, freed after ${Math.round(ownTtlMs / 1000)}s idle). Work in a tab of your own: open_tab without tab.`);
+    }
+    claim(tab.id);
+    return tab;
+  };
   const persisted = (a, tab) =>
     a.persist ? { persist: true, pattern: a.pattern ?? defaultPattern(tab.url), url: tab.url, set: a.set, note: a.note } : { persist: false };
   const saved = (r) => `OK, persisted as ${r.editId} in set "${r.set}" (pattern ${r.pattern})`;
@@ -105,24 +131,32 @@ export function createDaemon({
   };
 
   const handlers = {
-    list_tabs: async () => json(await call('list_tabs')),
+    list_tabs: async () => {
+      const session = sessionOf.getStore();
+      const tabs = await call('list_tabs');
+      if (!session || !Array.isArray(tabs)) return json(tabs);
+      return json(tabs.map((t) => {
+        const o = ownerOf(t.id);
+        return o ? { ...t, owner: o.session === session ? 'you' : 'other session' } : t;
+      }));
+    },
     get_html: async (a) => {
       const tab = await target(a.tab);
       return truncateHtml(await call('get_html', { tabId: tab.id, selector: a.selector }), htmlLimit);
     },
     set_html: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       const r = await call('set_html', { tabId: tab.id, selector: a.selector, html: a.html, mode: a.mode, ...persisted(a, tab) });
       return withShot(a, tab, r.editId ? saved(r) : 'OK', a.mode === 'outer' ? undefined : a.selector);
     },
     set_component: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       const r = await call('set_component', { tabId: tab.id, name: a.name, selector: a.selector, fingerprint: a.fingerprint, css: a.css, level: a.level, template: a.template, position: a.position, variants: a.variants, variant: a.variant, ...persisted(a, tab) });
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return withShot(a, tab, `Matched ${r.matched} element(s)${r.editId ? `. ${saved(r)}` : ''}`, r.matched ? `[data-pagefork-c="${a.name}"]:not([data-pagefork-hidden]),[data-pagefork-r="${a.name}"]` : undefined);
     },
     set_tokens: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       const r = await call('set_tokens', { tabId: tab.id, tokens: a.tokens, ...persisted(a, tab) });
       if (r.applied === false) return `Saved but not applied to this tab: its URL is outside the pattern. ${saved(r)}`;
       return `Set ${Object.keys(a.tokens).length} token(s)${r.editId ? `. ${saved(r)}` : ''}`;
@@ -139,12 +173,12 @@ export function createDaemon({
       return r.on ? `${head} (${r.tabs} open tab(s) updated)` : `${head}; the set is off, it applies when it is switched on`;
     },
     add_css: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       const r = await call('add_css', { tabId: tab.id, css: a.css, ...persisted(a, tab) });
       return withShot(a, tab, r.editId ? saved(r) : 'OK');
     },
     run_js: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       const r = await call('run_js', { tabId: tab.id, code: a.code, ...persisted(a, tab) });
       const value = r.note === 'undefined' ? 'undefined' : r.note === 'unserializable' ? String(r.value) : JSON.stringify(r.value);
       const out = r.console ? `${value}\nconsole:\n${r.console.join('\n')}` : value;
@@ -195,14 +229,15 @@ export function createDaemon({
     },
     screenshot: async (a) => shoot(await target(a.tab), a),
     reload_tab: async (a) => {
-      const tab = await target(a.tab);
+      const tab = await own(a.tab);
       await call('reload_tab', { tabId: tab.id });
       return `Reloading ${tab.id} ${tab.url}`;
     },
     open_tab: async (a) => {
       if (!/^https?:\/\//i.test(a.url)) throw new Error('open_tab: only http(s) URLs');
-      const tab = a.tab === undefined ? null : await target(a.tab);
+      const tab = a.tab === undefined ? null : await own(a.tab);
       const id = await call('open_tab', { tabId: tab?.id, url: a.url });
+      claim(id);
       return `Opened ${a.url} in tab ${id}`;
     },
   };
@@ -284,13 +319,13 @@ export function createDaemon({
 
   const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, z.object(t.shape)]));
 
-  async function runTool(tool, args) {
+  async function runTool(tool, args, session) {
     const schema = schemas[tool];
     if (!schema) return { isError: true, text: `Unknown tool ${tool}` };
     const parsed = schema.safeParse(args ?? {});
     if (!parsed.success) return { isError: true, text: `Invalid arguments: ${parsed.error.message}` };
     try {
-      const out = await handlers[tool](parsed.data); // a string, or {text, image}
+      const out = await sessionOf.run(session, () => handlers[tool](parsed.data)); // a string, or {text, image}
       return typeof out === 'string' ? { isError: false, text: out } : { isError: false, ...out };
     } catch (e) {
       return { isError: true, text: e.message };
@@ -374,7 +409,7 @@ export function createDaemon({
       } catch {
         return reply(400, { isError: true, text: 'Invalid JSON body' });
       }
-      reply(200, await runTool(body.tool, body.args));
+      reply(200, await runTool(body.tool, body.args, typeof body.session === 'string' ? body.session : undefined));
     });
   });
 

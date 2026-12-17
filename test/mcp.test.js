@@ -257,3 +257,23 @@ test('shot:true returns a screenshot with the edit (clipped for set_component, p
     await d.daemon.stop();
   }
 });
+
+test('two MCP clients are two sessions: the second cannot change a tab the first changed, but can read it', async () => {
+  const d = await startDaemon();
+  const ext = fakeExtension({ port: d.port, handler });
+  await ext.ready;
+  const [a, b] = await Promise.all([shim({ LEB_RPC_PORT: String(d.rpcPort) }), shim({ LEB_RPC_PORT: String(d.rpcPort) })]);
+  try {
+    assert.ok(!(await a.callTool({ name: 'run_js', arguments: { tab: 5, code: '1' } })).isError);
+    const denied = await b.callTool({ name: 'run_js', arguments: { tab: 5, code: '1' } });
+    assert.equal(denied.isError, true);
+    assert.match(text(denied), /in use by another session/);
+    assert.ok(!(await b.callTool({ name: 'list_tabs', arguments: {} })).isError);
+    assert.equal(JSON.parse(text(await b.callTool({ name: 'list_tabs', arguments: {} })))[0].owner, 'other session');
+  } finally {
+    ext.stop();
+    await a.close();
+    await b.close();
+    await d.daemon.stop();
+  }
+});

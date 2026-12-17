@@ -21,7 +21,8 @@ export const INSTRUCTIONS =
   'Sets can be on together. Use list_sets to see which are on, use_set to switch them. Make a set aware of others when they clash: ' +
   'the page always has <html data-pagefork-sets="name1 name2"> listing the sets that are on (also with no bridge connection), ' +
   'so css can use html[data-pagefork-sets~="compact"] .x {...}, and js can read document.documentElement.dataset.pageforkSets ' +
-  'and listen for window "pagefork:sets" events (event.detail.on is the list), which fire whenever sets switch without a reload.';
+  'and listen for window "pagefork:sets" events (event.detail.on is the list), which fire whenever sets switch without a reload. ' +
+  'Several agents can share the browser: the first one to change a tab owns it until idle for 5 minutes (others get an error); open_tab without tab gives you a tab of your own.';
 
 export const TOOLS = [
   { name: 'list_tabs', description: 'List open Chrome tabs (id, url, title).', shape: {} },
