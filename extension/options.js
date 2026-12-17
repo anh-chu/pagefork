@@ -118,13 +118,12 @@ const fail = (message) => {
   $('importError').textContent = message;
   $('preview').hidden = true;
 };
-$('file').addEventListener('change', async () => {
+async function previewText(text) {
   $('importError').hidden = true;
   $('importStatus').textContent = '';
-  const file = $('file').files[0];
-  if (!file) return;
+  if (!text.trim()) return ($('preview').hidden = true);
   try {
-    pending = await file.text();
+    pending = text;
     const plan = await send({ type: 'previewImport', text: pending });
     $('previewRows').replaceChildren(
       ...plan.map((p) =>
@@ -143,12 +142,22 @@ $('file').addEventListener('change', async () => {
   } catch (e) {
     fail(e.message);
   }
+}
+$('file').addEventListener('change', async () => {
+  const file = $('file').files[0];
+  $('paste').value = '';
+  await previewText(file ? await file.text() : '');
+});
+$('paste').addEventListener('input', () => {
+  $('file').value = '';
+  previewText($('paste').value);
 });
 $('doImport').addEventListener('click', async () => {
   try {
     const done = await send({ type: 'import', text: pending });
     $('importStatus').textContent = `Imported ${done.map((d) => d.name).join(', ')}. Reload those pages to see them.`;
     $('file').value = '';
+    $('paste').value = '';
     $('doImport').disabled = true;
     pending = null;
     await loadSets();
